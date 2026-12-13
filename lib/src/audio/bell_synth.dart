@@ -78,8 +78,19 @@ const double dampedTau = 0.05;
 /// there. The bell stops almost at once, and what is heard is the strike, a
 /// metallic clank as the ringing metal meets the resting striker, and then
 /// nothing. See `STOP_AFTER` in the Python reference.
+///
+/// [stopTau] is the decay time of the pitch partial under the striker. A
+/// stop is not a fader: the striker takes the high partials faster than the
+/// low ones, so each partial's decay time goes inversely with its frequency
+/// and the hum lingers a moment after the rest. And the striker's mass loads
+/// the rim, so the bell sinks [stopDetune] in pitch as it is stopped.
 const double stopAfter = 0.015;
 const double stopTau = 0.03;
+const double stopDetune = -0.006;
+
+/// How long the striker takes to come fully to rest: the change from ringing
+/// to stopped is spread over this, rather than happening at one sample.
+const double stopRamp = 0.006;
 
 /// How far the balance of partials is tilted towards the low ones; see
 /// [BellVoice.warmth].
@@ -198,8 +209,9 @@ class BellVoice {
   int get hashCode => Object.hash(dominantHz, sustain, warmth);
 }
 
-/// The striker coming to rest on a ringing bell: its own short ring, and
-/// the bell chattering against it as it is stopped.
+/// The striker coming to rest on a ringing bell: a few quick bounces as it
+/// settles, each a tick of contact noise that sets the striker's own modes
+/// ringing briefly.
 class Clank {
   const Clank({
     this.level = defaultClankLevel,
@@ -235,6 +247,7 @@ class BellStrike {
     this.gain = 1.0,
     this.dampAfter,
     this.dampTau = dampedTau,
+    this.dampDetune = 0.0,
     this.clank,
     this.contact = 0.0,
   });
@@ -248,8 +261,11 @@ class BellStrike {
   /// ring out.
   final double? dampAfter;
 
-  /// How fast the bell dies once damped.
+  /// How fast the bell's pitch partial dies once damped.
   final double dampTau;
+
+  /// Fractional change in the bell's frequencies once damped.
+  final double dampDetune;
 
   /// The sound of what damps it, starting as it does. Only heard if
   /// [dampAfter] is set.
@@ -257,6 +273,26 @@ class BellStrike {
 
   /// Where on the rim the bell was struck, as a phase in turns.
   final double contact;
+}
+
+/// The bell being stopped, as seen from one strike's rendering.
+class Stop {
+  const Stop({required this.after, required this.tau, this.detune = 0.0});
+
+  /// Seconds after the strike's onset.
+  final double after;
+
+  /// Decay time of the pitch partial once stopped; the other partials' go
+  /// inversely with their frequency.
+  final double tau;
+
+  /// Fractional change in frequency once stopped.
+  final double detune;
+
+  /// Decay time of a partial at [frequency] once stopped, never longer than
+  /// it rang for before.
+  double tauAt(BellVoice voice, double frequency, double ringingTau) =>
+      min(ringingTau, tau * voice.dominantHz / frequency);
 }
 
 /// Renders a single strike into a buffer of [length] samples.
@@ -268,10 +304,13 @@ Float64List renderStrike(
   BellVoice voice,
   int length,
   double contact, {
+  Stop? stop,
   int rate = sampleRate,
 }) {
   final out = Float64List(length);
   final noise = Noise(contactSeed(contact));
+  final stopStart = stop == null ? length : (stop.after * rate).toInt();
+  final ramp = max(1, (stopRamp * rate).toInt());
   final nyquist = rate * 0.45;
   final tau0 = voice.dominantTau;
 
@@ -306,14 +345,28 @@ Float64List renderStrike(
       // sin() and an exp().
       final shrink = exp(-1.0 / (tau * rate));
       final omega = 2.0 * pi * detuned / rate;
-      final stepRe = shrink * cos(omega);
-      final stepIm = shrink * sin(omega);
+      var stepRe = shrink * cos(omega);
+      var stepIm = shrink * sin(omega);
+
+      // Once stopped, the same rotation with a faster shrink and a slightly
+      // different angle, eased in over [stopRamp].
+      final stoppedShrink = stop == null
+          ? shrink
+          : exp(-1.0 / (stop.tauAt(voice, frequency, tau) * rate));
+      final stoppedOmega = omega * (1.0 + (stop?.detune ?? 0.0));
 
       final phase = 2.0 * pi * noise.unit();
       var re = cos(phase);
       var im = sin(phase);
       for (var n = 0; n < length; n++) {
         out[n] += level * im;
+        if (n >= stopStart && n < stopStart + ramp) {
+          final t = (n - stopStart + 1) / ramp;
+          final s = shrink + (stoppedShrink - shrink) * t;
+          final w = omega + (stoppedOmega - omega) * t;
+          stepRe = s * cos(w);
+          stepIm = s * sin(w);
+        }
         final nextRe = re * stepRe - im * stepIm;
         im = re * stepIm + im * stepRe;
         re = nextRe;
@@ -342,9 +395,13 @@ Float64List renderStrike(
   return out;
 }
 
-/// Renders the striker coming to rest on [voice], into [length] samples.
+/// Renders the striker coming to rest, into [length] samples.
+///
+/// The striker's modes are resonators driven by the impacts, rather than
+/// sinusoids switched on: a few milliseconds of noise going into a resonator
+/// comes out with the small irregularities of real metal, where a perfect
+/// decaying sine sounds like a synthesizer.
 Float64List renderClank(
-  BellVoice voice,
   Clank clank,
   int length,
   double contact, {
@@ -354,44 +411,60 @@ Float64List renderClank(
   final noise = Noise(contactSeed(contact) ^ 0x5bd1e995);
   final nyquist = rate * 0.45;
 
-  // The striker's own ring. Higher modes of a bar die faster.
+  // The impacts: the striker landing, then bouncing a few times, each
+  // smaller and sooner than the last, as it settles onto the rim.
+  const impactTau = 0.0012;
+  final impactLength = (impactTau * 8 * rate).toInt();
+  final impacts = Float64List(min(length, (0.04 * rate).toInt()));
+  var at = 0;
+  var strength = 1.0;
+  for (var bounce = 0; bounce < 4; bounce++) {
+    for (var m = 0; m < impactLength && at + m < impacts.length; m++) {
+      impacts[at + m] +=
+          strength * noise.signed() * exp(-m / (impactTau * rate));
+    }
+    at += ((0.002 + 0.004 * noise.unit()) * rate * strength).toInt() + 1;
+    strength *= 0.45;
+  }
+  var energy = 0.0;
+  for (final value in impacts) {
+    energy += value * value;
+  }
+  final norm = energy > 0 ? 1.0 / sqrt(energy) : 0.0;
+
   for (var k = 0; k < _strikerRatios.length; k++) {
     final frequency = clank.hz * _strikerRatios[k];
     if (frequency >= nyquist) {
       continue;
     }
+    // Higher modes of a bar die faster.
     final tau = clank.tau / sqrt(_strikerRatios[k]);
-    final shrink = exp(-1.0 / (tau * rate));
+    final r = exp(-1.0 / (tau * rate));
     final omega = 2.0 * pi * frequency / rate;
-    final stepRe = shrink * cos(omega);
-    final stepIm = shrink * sin(omega);
-    final phase = 2.0 * pi * noise.unit();
-    var re = cos(phase);
-    var im = sin(phase);
-    final end = min(length, (tau * 8 * rate).toInt());
+    final a1 = 2.0 * r * cos(omega);
+    final a2 = -r * r;
+    final drive = _strikerLevels[k] * sin(omega) * norm;
+    final end = min(length, impacts.length + (tau * 8 * rate).toInt());
+    var y1 = 0.0;
+    var y2 = 0.0;
     for (var n = 0; n < end; n++) {
-      out[n] += _strikerLevels[k] * im;
-      final nextRe = re * stepRe - im * stepIm;
-      im = re * stepIm + im * stepRe;
-      re = nextRe;
+      final x = n < impacts.length ? impacts[n] : 0.0;
+      final y = a1 * y1 + a2 * y2 + drive * x;
+      out[n] += y;
+      y2 = y1;
+      y1 = y;
     }
   }
 
-  // The bell chattering against the striker: bright noise that comes in
-  // bursts, once each cycle of the bell's pitch, as the rim swings into the
-  // rod and away again.
-  final chatter = min(length, (clank.tau * 8 * rate).toInt());
+  // The ticks themselves, differenced towards the high end.
   var previous = 0.0;
-  for (var n = 0; n < chatter; n++) {
-    final sample = noise.signed();
-    final swing = max(0.0, sin(2.0 * pi * voice.dominantHz * n / rate));
-    out[n] += 0.6 * (sample - previous) * swing * exp(-n / (clank.tau * rate));
-    previous = sample;
+  for (var n = 0; n < impacts.length; n++) {
+    out[n] += 0.15 * (impacts[n] - previous);
+    previous = impacts[n];
   }
 
-  final attack = (rate * 0.001).toInt();
   for (var n = 0; n < length; n++) {
-    out[n] *= clank.level * (n < attack ? n / attack : 1.0);
+    out[n] *= clank.level;
   }
   return out;
 }
@@ -408,25 +481,30 @@ Float64List renderSequence(
   final total = ((last + tailSeconds) * rate).toInt();
   final out = Float64List(total);
 
+  // A stop stops the whole bell — including whatever is still ringing from
+  // the strikes before it — so every strike is rendered with the first stop
+  // that falls after it. Stopping only the strike that brought it leaves the
+  // one before sounding on underneath, which in a closing is very nearly the
+  // entire sound.
+  final stops = <(double, BellStrike)>[
+    for (final strike in strikes)
+      if (strike.dampAfter != null) (strike.at + strike.dampAfter!, strike),
+  ]..sort((a, b) => a.$1.compareTo(b.$1));
+
   for (final strike in strikes) {
     final offset = (strike.at * rate).toInt();
+    Stop? stop;
+    for (final (time, by) in stops) {
+      if (time >= strike.at) {
+        stop = Stop(
+            after: time - strike.at, tau: by.dampTau, detune: by.dampDetune);
+        break;
+      }
+    }
     final rendered = renderStrike(voice, total - offset, strike.contact,
-        rate: rate);
+        stop: stop, rate: rate);
     for (var n = 0; n < rendered.length; n++) {
       out[offset + n] += strike.gain * rendered[n];
-    }
-  }
-
-  // Damping is applied to the mix, and after every strike has been added,
-  // because a hand laid on the bowl stops the whole bell — including whatever
-  // is still ringing from the strike before. Damping a strike's own buffer
-  // instead leaves the previous one sounding on underneath, which in a
-  // two-strike closing is very nearly the entire sound.
-  for (final strike in strikes) {
-    final dampAfter = strike.dampAfter;
-    if (dampAfter != null) {
-      _damp(out, ((strike.at + dampAfter) * rate).toInt(), strike.dampTau,
-          rate);
     }
   }
 
@@ -438,7 +516,7 @@ Float64List renderSequence(
       final offset = ((strike.at + dampAfter) * rate).toInt();
       if (offset < total) {
         final rendered =
-            renderClank(voice, clank, total - offset, strike.contact, rate: rate);
+            renderClank(clank, total - offset, strike.contact, rate: rate);
         for (var n = 0; n < rendered.length; n++) {
           out[offset + n] += strike.gain * rendered[n];
         }
@@ -479,16 +557,6 @@ bool _endsStopped(List<BellStrike> strikes) {
       strike.dampAfter != null && strike.at + strike.dampAfter! >= lastStrike);
 }
 
-/// Stops the bell: everything from [fromSample] dies fast.
-void _damp(Float64List samples, int fromSample, double tau, int rate) {
-  final decay = exp(-1.0 / (tau * rate));
-  var gain = 1.0;
-  for (var n = max(0, fromSample); n < samples.length; n++) {
-    samples[n] *= gain;
-    gain *= decay;
-  }
-}
-
 /// How long a sequence takes, from the first strike to silence.
 ///
 /// A damped ending changes this completely, which is why it is worth
@@ -504,12 +572,24 @@ double sequenceSeconds(BellVoice voice, List<BellStrike> strikes) {
       if (strike.dampAfter != null && strike.at + strike.dampAfter! >= lastStrike)
         strike.at +
             strike.dampAfter! +
-            max(strike.dampTau, strike.clank?.tau ?? 0) * 8,
+            stopRamp +
+            max(_longestStoppedTau(voice, strike.dampTau),
+                    strike.clank?.tau ?? 0) *
+                8,
   ];
   if (silences.isNotEmpty) {
     return silences.reduce(max);
   }
   return lastStrike + min(voice.dominantTau * ringOutTaus, maxTailSeconds);
+}
+
+/// The longest any partial rings on for once the bell is stopped.
+double _longestStoppedTau(BellVoice voice, double tau) {
+  final stop = Stop(after: 0, tau: tau);
+  return partials
+      .map((p) => stop.tauAt(
+          voice, voice.humHz * p.ratio, voice.dominantTau * p.decay))
+      .reduce(max);
 }
 
 /// Seconds between strikes, at the closing's pace.
@@ -592,6 +672,7 @@ class ClosingShape {
     this.closeGain = 1.0,
     this.dampAfter = stopAfter,
     this.dampTau = stopTau,
+    this.dampDetune = stopDetune,
     this.clank = const Clank(),
     this.sustain = 1.0,
   });
@@ -606,6 +687,7 @@ class ClosingShape {
   final double closeGain;
   final double dampAfter;
   final double dampTau;
+  final double dampDetune;
 
   /// The striker coming to rest, or null for a silent stop.
   final Clank? clank;
@@ -638,6 +720,7 @@ Ringing closingRinging(
       gain: shape.closeGain,
       dampAfter: shape.dampAfter,
       dampTau: shape.dampTau,
+      dampDetune: shape.dampDetune,
       clank: shape.clank,
       contact: random.nextDouble(),
     ),

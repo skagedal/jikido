@@ -104,8 +104,17 @@ DAMPED_TAU = 0.05
 # there. The bell stops almost at once, and what is heard is the strike, a
 # metallic clank as the ringing metal meets the resting striker, and then
 # nothing.
+#
+# `STOP_TAU` is the decay time of the pitch partial under the striker. A stop
+# is not a fader: the striker takes the high partials faster than the low
+# ones, so each partial's decay time goes inversely with its frequency and the
+# hum lingers a moment after the rest. And the striker's mass loads the rim,
+# so the bell sinks `STOP_DETUNE` in pitch as it is stopped, the change eased
+# in over `STOP_RAMP` rather than happening at one sample.
 STOP_AFTER = 0.015
 STOP_TAU = 0.03
+STOP_DETUNE = -0.006
+STOP_RAMP = 0.006
 
 # The clank, by default: its level against a strike of the bell, the decay
 # time of its lowest mode, and that mode's pitch — a small metal rod, the
@@ -239,9 +248,24 @@ VOICES = [
 
 
 @dataclass(frozen=True)
+class Stop:
+    """The bell being stopped, as seen from one strike's rendering."""
+
+    after: float          # seconds after the strike's onset
+    tau: float            # decay time of the pitch partial once stopped
+    detune: float = 0.0   # fractional change in frequency once stopped
+
+    def tau_at(self, voice: "Voice", frequency: float, ringing_tau: float) -> float:
+        """Decay time of a partial at `frequency` once stopped, never longer
+        than it rang for before."""
+        return min(ringing_tau, self.tau * voice.dominant_hz / frequency)
+
+
+@dataclass(frozen=True)
 class Clank:
-    """The striker coming to rest on a ringing bell: its own short ring, and
-    the bell chattering against it as it is stopped."""
+    """The striker coming to rest on a ringing bell: a few quick bounces as it
+    settles, each a tick of contact noise that sets the striker's own modes
+    ringing briefly."""
 
     level: float = CLANK_LEVEL
     tau: float = CLANK_TAU
@@ -259,6 +283,8 @@ class Strike:
     damp_after: float | None = None
     # How fast the bell dies once damped.
     damp_tau: float = DAMPED_TAU
+    # Fractional change in the bell's frequencies once damped.
+    damp_detune: float = 0.0
     # The sound of what damps it, starting as it does.
     clank: Clank | None = None
     # Where on the rim the bell was struck, as a phase in turns. It decides
@@ -273,6 +299,7 @@ def render_strike(
     length: int,
     contact: float,
     sample_rate: int = SAMPLE_RATE,
+    stop: Stop | None = None,
 ) -> list[float]:
     """Renders a single strike of `voice` into a buffer of `length` samples.
 
@@ -285,6 +312,8 @@ def render_strike(
     out = [0.0] * length
     nyquist = sample_rate * 0.45
     tau0 = voice.dominant_tau
+    stop_start = length if stop is None else int(stop.after * sample_rate)
+    ramp = max(1, int(STOP_RAMP * sample_rate))
 
     for partial in PARTIALS:
         frequency = voice.hum_hz * partial.ratio
@@ -313,11 +342,22 @@ def render_strike(
             # An exponentially decaying sinusoid is a geometric sequence in
             # the complex plane, so it can be generated with one complex
             # multiply per sample instead of a sin() and an exp().
-            step = cmath.exp(complex(-1.0 / (tau * sample_rate),
-                                     2.0 * math.pi * detuned / sample_rate))
+            shrink = math.exp(-1.0 / (tau * sample_rate))
+            omega = 2.0 * math.pi * detuned / sample_rate
+            step = complex(shrink * math.cos(omega), shrink * math.sin(omega))
+            # Once stopped, the same rotation with a faster shrink and a
+            # slightly different angle, eased in over STOP_RAMP.
+            stopped_shrink = shrink if stop is None else math.exp(
+                -1.0 / (stop.tau_at(voice, frequency, tau) * sample_rate))
+            stopped_omega = omega * (1.0 + (stop.detune if stop else 0.0))
             phasor = cmath.exp(complex(0.0, 2.0 * math.pi * noise.unit()))
             for n in range(length):
                 out[n] += level * phasor.imag
+                if stop_start <= n < stop_start + ramp:
+                    t = (n - stop_start + 1) / ramp
+                    s = shrink + (stopped_shrink - shrink) * t
+                    w = omega + (stopped_omega - omega) * t
+                    step = complex(s * math.cos(w), s * math.sin(w))
                 phasor *= step
 
     # The striker hitting the metal: a very short burst of noise, differenced
@@ -340,45 +380,65 @@ def render_strike(
 
 
 def render_clank(
-    voice: Voice,
     clank: Clank,
     length: int,
     contact: float,
     sample_rate: int = SAMPLE_RATE,
 ) -> list[float]:
-    """Renders the striker coming to rest on `voice`."""
+    """Renders the striker coming to rest.
+
+    The striker's modes are resonators driven by the impacts, rather than
+    sinusoids switched on: a few milliseconds of noise going into a resonator
+    comes out with the small irregularities of real metal, where a perfect
+    decaying sine sounds like a synthesizer.
+    """
     noise = Noise(contact_seed(contact) ^ 0x5BD1E995)
     out = [0.0] * length
     nyquist = sample_rate * 0.45
 
-    # The striker's own ring. Higher modes of a bar die faster.
+    # The impacts: the striker landing, then bouncing a few times, each
+    # smaller and sooner than the last, as it settles onto the rim.
+    impact_tau = 0.0012
+    impact_length = int(impact_tau * 8 * sample_rate)
+    impacts = [0.0] * min(length, int(0.04 * sample_rate))
+    at = 0
+    strength = 1.0
+    for _ in range(4):
+        for m in range(impact_length):
+            if at + m >= len(impacts):
+                break
+            impacts[at + m] += strength * noise.signed() * math.exp(
+                -m / (impact_tau * sample_rate))
+        at += int((0.002 + 0.004 * noise.unit()) * sample_rate * strength) + 1
+        strength *= 0.45
+    energy = sum(value * value for value in impacts)
+    norm = 1.0 / math.sqrt(energy) if energy > 0 else 0.0
+
     for ratio, level in zip(STRIKER_RATIOS, STRIKER_LEVELS):
         frequency = clank.hz * ratio
         if frequency >= nyquist:
             continue
+        # Higher modes of a bar die faster.
         tau = clank.tau / math.sqrt(ratio)
-        step = cmath.exp(complex(-1.0 / (tau * sample_rate),
-                                 2.0 * math.pi * frequency / sample_rate))
-        phasor = cmath.exp(complex(0.0, 2.0 * math.pi * noise.unit()))
-        for n in range(min(length, int(tau * 8 * sample_rate))):
-            out[n] += level * phasor.imag
-            phasor *= step
+        r = math.exp(-1.0 / (tau * sample_rate))
+        omega = 2.0 * math.pi * frequency / sample_rate
+        a1 = 2.0 * r * math.cos(omega)
+        a2 = -r * r
+        drive = level * math.sin(omega) * norm
+        y1 = y2 = 0.0
+        for n in range(min(length, len(impacts) + int(tau * 8 * sample_rate))):
+            x = impacts[n] if n < len(impacts) else 0.0
+            y = a1 * y1 + a2 * y2 + drive * x
+            out[n] += y
+            y2, y1 = y1, y
 
-    # The bell chattering against the striker: bright noise that comes in
-    # bursts, once each cycle of the bell's pitch, as the rim swings into the
-    # rod and away again.
+    # The ticks themselves, differenced towards the high end.
     previous = 0.0
-    for n in range(min(length, int(clank.tau * 8 * sample_rate))):
-        sample = noise.signed()
-        swing = max(0.0, math.sin(2.0 * math.pi * voice.dominant_hz * n / sample_rate))
-        out[n] += 0.6 * (sample - previous) * swing * math.exp(
-            -n / (clank.tau * sample_rate))
-        previous = sample
+    for n, value in enumerate(impacts):
+        out[n] += 0.15 * (value - previous)
+        previous = value
 
-    attack = int(sample_rate * 0.001)
-    for n in range(length):
-        out[n] *= clank.level * (n / attack if n < attack else 1.0)
-    return out
+    return [value * clank.level for value in out]
 
 
 def _ends_stopped(strikes: list[Strike]) -> bool:
@@ -401,30 +461,30 @@ def render_sequence(
     total = int((last + tail_seconds) * sample_rate)
     out = [0.0] * total
 
+    # A stop stops the whole bell — including whatever is still ringing from
+    # the strikes before it — so every strike is rendered with the first stop
+    # that falls after it. Stopping only the strike that brought it leaves the
+    # one before sounding on underneath, which in a closing is very nearly the
+    # entire sound.
+    stops = sorted(((s.at + s.damp_after, s) for s in strikes
+                    if s.damp_after is not None), key=lambda pair: pair[0])
+
     for strike in strikes:
         offset = int(strike.at * sample_rate)
+        stop = next((Stop(after=time - strike.at, tau=by.damp_tau,
+                          detune=by.damp_detune)
+                     for time, by in stops if time >= strike.at), None)
         rendered = render_strike(voice, total - offset, strike.contact,
-                                 sample_rate)
+                                 sample_rate, stop)
         for n, value in enumerate(rendered):
             out[offset + n] += strike.gain * value
-
-    # Damping is applied to the mix, and after every strike has been added,
-    # because a hand laid on the bowl stops the whole bell — including
-    # whatever is still ringing from the strike before. Damping each strike's
-    # own buffer instead leaves the previous one sounding on underneath,
-    # which is both wrong and, in a two-strike closing where the first strike
-    # is the loud one, almost the entire sound.
-    for strike in strikes:
-        if strike.damp_after is not None:
-            _damp(out, int((strike.at + strike.damp_after) * sample_rate),
-                  strike.damp_tau, sample_rate)
 
     # The clank is what does the damping, so it is not damped itself.
     for strike in strikes:
         if strike.damp_after is not None and strike.clank is not None:
             offset = int((strike.at + strike.damp_after) * sample_rate)
             if offset < total:
-                rendered = render_clank(voice, strike.clank, total - offset,
+                rendered = render_clank(strike.clank, total - offset,
                                         strike.contact, sample_rate)
                 for n, value in enumerate(rendered):
                     out[offset + n] += strike.gain * value
@@ -444,20 +504,6 @@ def render_sequence(
             scale = 0.89 / peak  # Leave a little headroom below full scale.
             out = [value * scale for value in out]
     return out
-
-
-def _damp(samples: list[float], from_sample: int, tau: float,
-          sample_rate: int) -> None:
-    """Lays the striker on the bowl: everything after `from_sample` dies fast.
-
-    In place, and applied to the whole mix rather than to one strike, because
-    the hand stops whatever the bell happens to be doing.
-    """
-    decay = math.exp(-1.0 / (tau * sample_rate))
-    gain = 1.0
-    for n in range(from_sample, len(samples)):
-        samples[n] *= gain
-        gain *= decay
 
 
 def opening(voice: Voice, interval: float, rng: random.Random) -> list[Strike]:
@@ -487,9 +533,16 @@ def closing(voice: Voice, interval: float, rng: random.Random) -> list[Strike]:
         Strike(at=0.0, gain=1.0, contact=rng.uniform(0.0, 1.0)),
         Strike(at=interval, gain=0.95, contact=rng.uniform(0.0, 1.0)),
         Strike(at=2 * interval, gain=1.0, damp_after=STOP_AFTER,
-               damp_tau=STOP_TAU, clank=Clank(),
+               damp_tau=STOP_TAU, damp_detune=STOP_DETUNE, clank=Clank(),
                contact=rng.uniform(0.0, 1.0)),
     ]
+
+
+def _longest_stopped_tau(voice: Voice, tau: float) -> float:
+    """The longest any partial rings on for once the bell is stopped."""
+    stop = Stop(after=0.0, tau=tau)
+    return max(stop.tau_at(voice, voice.hum_hz * p.ratio,
+                           voice.dominant_tau * p.decay) for p in PARTIALS)
 
 
 def sequence_seconds(voice: Voice, strikes: list[Strike]) -> float:
@@ -504,8 +557,9 @@ def sequence_seconds(voice: Voice, strikes: list[Strike]) -> float:
     last_strike = max(strike.at for strike in strikes)
     # A damping only ends the sequence if nothing is struck after it. Eight
     # time constants is 70 dB down, which is silence.
-    silences = [strike.at + strike.damp_after
-                + max(strike.damp_tau, strike.clank.tau if strike.clank else 0.0) * 8
+    silences = [strike.at + strike.damp_after + STOP_RAMP
+                + max(_longest_stopped_tau(voice, strike.damp_tau),
+                      strike.clank.tau if strike.clank else 0.0) * 8
                 for strike in strikes
                 if strike.damp_after is not None
                 and strike.at + strike.damp_after >= last_strike]

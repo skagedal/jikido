@@ -278,6 +278,10 @@ class PlayClosingCommand extends _RingCommand {
           defaultsTo: '$stopTau',
           help: 'How fast the bell dies under the striker. 8× this is '
               'silence.')
+      ..addOption('damp-detune',
+          defaultsTo: '$stopDetune',
+          help: 'How far the bell\'s pitch moves as the striker loads it, as '
+              'a fraction: -0.006 is about ten cents flat.')
       ..addOption('clank',
           defaultsTo: '$defaultClankLevel',
           help: 'Level of the metallic clank as the striker comes to rest, '
@@ -312,6 +316,7 @@ class PlayClosingCommand extends _RingCommand {
           closeGain: number('close-gain')!,
           dampAfter: number('damp-after')!,
           dampTau: number('damp-tau')!,
+          dampDetune: number('damp-detune')!,
           clank: number('clank')! == 0
               ? null
               : Clank(

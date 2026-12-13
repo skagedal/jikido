@@ -63,8 +63,8 @@ void main() {
       16000: 0.28634662638471214,
       17000: 0.21117531983687443,
       20000: -0.1359794243928451,
-      30000: -0.0031014345572658816,
-      34000: 0.0008210892675395272,
+      30000: -0.001677483834437293,
+      34000: -0.010751160727159379,
     };
 
     golden.forEach((index, expected) {
@@ -82,28 +82,30 @@ void main() {
         gain: 1.0,
         dampAfter: 0.015,
         dampTau: 0.03,
+        dampDetune: -0.006,
         clank: Clank(),
         contact: 0.73,
       ),
     ];
     final seconds = sequenceSeconds(voice, strikes);
-    expect(seconds, closeTo(0.835, tolerance));
+    expect(seconds, closeTo(1.169, tolerance));
     final samples =
         renderSequence(voice, strikes, tailSeconds: seconds - 0.5);
 
-    expect(samples.length, 26720);
+    expect(samples.length, 37408);
 
     const golden = <int, double>{
-      100: -0.4109520406848516,
-      16000: 0.328794180043006,
-      16300: 0.1250272991613954,
-      16480: -0.15126962054147028,
-      16500: -0.18591192189932193,
-      16600: -0.6846209881558689,
-      17000: -0.06555421828564605,
-      17500: 0.17783368098264657,
-      18000: -0.18016057011885836,
-      26719: -3.7092723582638517e-07,
+      100: -0.4973876026075293,
+      16000: 0.3979494752973188,
+      16300: 0.15132429683703755,
+      16480: -0.08620221615474614,
+      16500: -0.4596830338875706,
+      16600: -0.8379754628947664,
+      17000: -0.04067665647053052,
+      17500: 0.14137457370550383,
+      18000: -0.11239655659550402,
+      20000: -0.05943135323375813,
+      37407: 8.54041957839173e-08,
     };
 
     golden.forEach((index, expected) {
@@ -117,7 +119,7 @@ void main() {
       const BellStrike(at: 0, contact: 0.11),
       const BellStrike(
           at: 0.5, dampAfter: 0.25, dampTau: 0.05, contact: 0.73),
-    ]), closeTo(1.15, tolerance));
+    ]), closeTo(1.836, tolerance));
     expect(strikeInterval(voice), closeTo(2.4, tolerance));
     expect(voice.dominantTau, closeTo(1.9912760214271032, tolerance));
   });
@@ -160,10 +162,10 @@ void main() {
     final before = rms(0.3, 0.5);
     final after = rms(0.8, 1.0);
     // Damped per strike instead, the first strike would still be ringing here
-    // at roughly 0.6 of its level — its decay time is two seconds. Damped on
-    // the mix it is 40 dB down. The two outcomes are nowhere near each other,
-    // so the threshold does not have to be delicate.
-    expect(after, lessThan(before / 100),
+    // at roughly 0.6 of its level — its decay time is two seconds. Damped as
+    // a whole it is 35 dB down, the hum the last of it. The two outcomes are
+    // nowhere near each other, so the threshold does not have to be delicate.
+    expect(after, lessThan(before / 20),
         reason: 'a hand on the bowl silences the bell');
   });
 
@@ -194,7 +196,11 @@ void main() {
             dampTau: 0.1, clank: Clank(tau: 0.05)));
 
     expect(closing.strikes.map((s) => s.at), <double>[0, 2, 5]);
-    expect(closing.seconds, closeTo(5 + 0.5 + 0.1 * 8, 1e-12));
+    // The hum is the last partial to die under the striker, its decay time
+    // as much longer than the pitch partial's as its frequency is lower.
+    expect(closing.seconds,
+        closeTo(5 + 0.5 + stopRamp + 0.1 * partials[dominantIndex].ratio * 8,
+            1e-12));
   });
 
   test('warmth tilts the bell towards the hum', () {
