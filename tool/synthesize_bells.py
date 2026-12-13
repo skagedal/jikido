@@ -441,6 +441,73 @@ def render_clank(
     return [value * clank.level for value in out]
 
 
+@dataclass(frozen=True)
+class Room:
+    """The room the bell is struck in.
+
+    A bell is never heard dry. When the striker stops it, the room carries on
+    for a second or so, and that is most of what makes a stop sound like a
+    bell being stopped rather than a recording being muted.
+
+    This is Jezar's Freeverb, mono: eight damped feedback combs in parallel
+    and four allpasses in series.
+    """
+
+    level: float = 0.5     # how loud the room is against the bell
+    size: float = 0.5      # 0 to 1: how long it rings
+    damping: float = 0.3   # 0 to 1: how fast it loses its highs
+
+    @property
+    def feedback(self) -> float:
+        return 0.7 + 0.28 * self.size
+
+    @property
+    def seconds(self) -> float:
+        """Seconds for the room to fall 60 dB, on its longest comb."""
+        if self.level <= 0:
+            return 0.0
+        return COMB_LENGTHS[-1] / 44100.0 * 3.0 / -math.log10(self.feedback)
+
+
+# Freeverb's delay lengths, in samples at 44.1 kHz.
+COMB_LENGTHS = (1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617)
+ALLPASS_LENGTHS = (556, 441, 341, 225)
+
+
+def apply_room(samples: list[float], room: Room,
+               sample_rate: int = SAMPLE_RATE) -> None:
+    """Adds `room` to `samples`, in place."""
+    if room.level <= 0:
+        return
+
+    def scaled(length: int) -> int:
+        return max(1, round(length * sample_rate / 44100.0))
+
+    feedback = room.feedback
+    damping = room.damping
+    wet = [0.0] * len(samples)
+    for length in COMB_LENGTHS:
+        buffer = [0.0] * scaled(length)
+        index = 0
+        store = 0.0
+        for n, value in enumerate(samples):
+            output = buffer[index]
+            store = output * (1.0 - damping) + store * damping
+            buffer[index] = value * 0.015 + store * feedback
+            wet[n] += output
+            index = (index + 1) % len(buffer)
+    for length in ALLPASS_LENGTHS:
+        buffer = [0.0] * scaled(length)
+        index = 0
+        for n, value in enumerate(wet):
+            delayed = buffer[index]
+            wet[n] = delayed - value
+            buffer[index] = value + delayed * 0.5
+            index = (index + 1) % len(buffer)
+    for n in range(len(samples)):
+        samples[n] += room.level * 3.0 * wet[n]
+
+
 def _ends_stopped(strikes: list[Strike]) -> bool:
     """Whether the last thing that happens is the bell being stopped."""
     last_strike = max(strike.at for strike in strikes)
@@ -455,6 +522,7 @@ def render_sequence(
     tail_seconds: float,
     sample_rate: int = SAMPLE_RATE,
     normalize: bool = True,
+    room: Room = Room(),
 ) -> list[float]:
     """Renders a sequence of strikes, tails overlapping as on a real bell."""
     last = max(strike.at for strike in strikes)
@@ -488,6 +556,8 @@ def render_sequence(
                                         strike.contact, sample_rate)
                 for n, value in enumerate(rendered):
                     out[offset + n] += strike.gain * value
+
+    apply_room(out, room, sample_rate)
 
     # Fade the end so the file cannot stop on a discontinuity, or on a bell
     # still audibly ringing. One that was stopped is silent by the end
@@ -545,7 +615,8 @@ def _longest_stopped_tau(voice: Voice, tau: float) -> float:
                            voice.dominant_tau * p.decay) for p in PARTIALS)
 
 
-def sequence_seconds(voice: Voice, strikes: list[Strike]) -> float:
+def sequence_seconds(voice: Voice, strikes: list[Strike],
+                     room: Room = Room()) -> float:
     """How long a sequence takes, from the first strike to silence.
 
     A damped ending changes this completely, which is the reason it is worth
@@ -564,8 +635,9 @@ def sequence_seconds(voice: Voice, strikes: list[Strike]) -> float:
                 if strike.damp_after is not None
                 and strike.at + strike.damp_after >= last_strike]
     if silences:
-        return max(silences)
-    return last_strike + min(voice.dominant_tau * RING_OUT_TAUS, MAX_TAIL_SECONDS)
+        return max(silences) + room.seconds
+    return last_strike + min(voice.dominant_tau * RING_OUT_TAUS + room.seconds,
+                             MAX_TAIL_SECONDS)
 
 
 def strike_interval(voice: Voice) -> float:

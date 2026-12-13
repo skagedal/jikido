@@ -469,11 +469,99 @@ Float64List renderClank(
   return out;
 }
 
+/// The room the bell is struck in.
+///
+/// A bell is never heard dry. When the striker stops it, the room carries on
+/// for a second or so, and that is most of what makes a stop sound like a
+/// bell being stopped rather than a recording being muted: dry, a tone that
+/// falls to silence in a tenth of a second is a digital artefact whatever
+/// shape the fall has.
+///
+/// This is Jezar's Freeverb, mono: eight damped feedback combs in parallel
+/// and four allpasses in series. The damping in the combs also takes the edge
+/// off the high partials in the tail, the way soft furnishings do.
+class Room {
+  const Room({
+    this.level = defaultRoomLevel,
+    this.size = defaultRoomSize,
+    this.damping = defaultRoomDamping,
+  });
+
+  /// No room at all: the bell as synthesized.
+  static const Room dry = Room(level: 0);
+
+  /// How loud the room is against the bell.
+  final double level;
+
+  /// 0 to 1: how long the room rings.
+  final double size;
+
+  /// 0 to 1: how fast the room loses its high frequencies.
+  final double damping;
+
+  double get feedback => 0.7 + 0.28 * size;
+
+  /// Seconds for the room to fall 60 dB once the bell has stopped, measured
+  /// on its longest comb.
+  double get seconds => level <= 0
+      ? 0
+      : _combLengths.last / 44100.0 * 3.0 / -(log(feedback) / ln10);
+}
+
+const double defaultRoomLevel = 0.5;
+const double defaultRoomSize = 0.5;
+const double defaultRoomDamping = 0.3;
+
+/// Freeverb's delay lengths, in samples at 44.1 kHz.
+const List<int> _combLengths = <int>[
+  1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617,
+];
+const List<int> _allpassLengths = <int>[556, 441, 341, 225];
+
+/// Adds [room] to [samples], in place.
+void applyRoom(Float64List samples, Room room, {int rate = sampleRate}) {
+  if (room.level <= 0) {
+    return;
+  }
+  int scaled(int length) => max(1, (length * rate / 44100.0).round());
+  final feedback = room.feedback;
+  final damping = room.damping;
+
+  final wet = Float64List(samples.length);
+  for (final length in _combLengths) {
+    final buffer = Float64List(scaled(length));
+    var index = 0;
+    var store = 0.0;
+    for (var n = 0; n < samples.length; n++) {
+      final output = buffer[index];
+      store = output * (1.0 - damping) + store * damping;
+      buffer[index] = samples[n] * 0.015 + store * feedback;
+      wet[n] += output;
+      index = (index + 1) % buffer.length;
+    }
+  }
+  for (final length in _allpassLengths) {
+    final buffer = Float64List(scaled(length));
+    var index = 0;
+    for (var n = 0; n < wet.length; n++) {
+      final delayed = buffer[index];
+      final input = wet[n];
+      wet[n] = delayed - input;
+      buffer[index] = input + delayed * 0.5;
+      index = (index + 1) % buffer.length;
+    }
+  }
+  for (var n = 0; n < samples.length; n++) {
+    samples[n] += room.level * 3.0 * wet[n];
+  }
+}
+
 /// Renders a sequence of strikes, tails overlapping as on a real bell.
 Float64List renderSequence(
   BellVoice voice,
   List<BellStrike> strikes, {
   required double tailSeconds,
+  Room room = const Room(),
   int rate = sampleRate,
   bool normalize = true,
 }) {
@@ -524,6 +612,8 @@ Float64List renderSequence(
     }
   }
 
+  applyRoom(out, room, rate: rate);
+
   // Fade the end so the buffer cannot stop on a discontinuity, or on a bell
   // still audibly ringing. One that was stopped is silent by the end already,
   // and a long fade would reach back into the stopping.
@@ -563,7 +653,11 @@ bool _endsStopped(List<BellStrike> strikes) {
 /// computing rather than assuming: a keisu left to ring needs half a minute,
 /// and the same keisu stopped by the hand needs half a second. The sitting is
 /// not over until this has elapsed.
-double sequenceSeconds(BellVoice voice, List<BellStrike> strikes) {
+double sequenceSeconds(
+  BellVoice voice,
+  List<BellStrike> strikes, {
+  Room room = const Room(),
+}) {
   final lastStrike = strikes.map((s) => s.at).reduce(max);
   // A damping only ends the sequence if nothing is struck after it. Eight
   // time constants is 70 dB down, which is silence.
@@ -578,9 +672,10 @@ double sequenceSeconds(BellVoice voice, List<BellStrike> strikes) {
                 8,
   ];
   if (silences.isNotEmpty) {
-    return silences.reduce(max);
+    return silences.reduce(max) + room.seconds;
   }
-  return lastStrike + min(voice.dominantTau * ringOutTaus, maxTailSeconds);
+  return lastStrike +
+      min(voice.dominantTau * ringOutTaus + room.seconds, maxTailSeconds);
 }
 
 /// The longest any partial rings on for once the bell is stopped.
@@ -603,18 +698,25 @@ double strikeInterval(BellVoice voice) =>
 /// A bell and what is struck on it: everything needed to render a sequence
 /// or to know how long it lasts.
 class Ringing {
-  const Ringing(this.voice, this.strikes);
+  const Ringing(this.voice, this.strikes, {this.room = const Room()});
 
   final BellVoice voice;
   final List<BellStrike> strikes;
+  final Room room;
+
+  /// The same strikes in another room.
+  Ringing inRoom(Room room) => Ringing(voice, strikes, room: room);
 
   /// From the first strike to silence.
-  double get seconds => sequenceSeconds(voice, strikes);
+  double get seconds => sequenceSeconds(voice, strikes, room: room);
 
   Float64List render({int rate = sampleRate, bool normalize = true}) {
     final last = strikes.map((s) => s.at).reduce(max);
     return renderSequence(voice, strikes,
-        tailSeconds: seconds - last, rate: rate, normalize: normalize);
+        tailSeconds: seconds - last,
+        room: room,
+        rate: rate,
+        normalize: normalize);
   }
 }
 

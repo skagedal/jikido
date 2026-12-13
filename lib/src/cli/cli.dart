@@ -77,6 +77,12 @@ abstract class _BellCommand extends Command<int> {
           defaultsTo: '$defaultWarmth',
           help: 'Tilts the bell towards its low partials, as a softer striker '
               'would. 0 is the bell as measured.')
+      ..addOption('room',
+          defaultsTo: '$defaultRoomLevel',
+          help: 'How loud the room is against the bell. 0 for the bell dry.')
+      ..addOption('room-size',
+          defaultsTo: '$defaultRoomSize',
+          help: 'From 0 to 1: how long the room rings on.')
       ..addOption('seed',
           help: 'Seed for where the striker lands. Printed when not given, '
               'so that a sound worth keeping can be heard again.');
@@ -96,6 +102,8 @@ abstract class _BellCommand extends Command<int> {
   }
 
   BellVoice get voice => bell.voiceAt(size).warmed(number('warmth')!);
+
+  Room get room => Room(level: number('room')!, size: number('room-size')!);
 
   late final int seed = integer('seed') ?? Random().nextInt(1 << 31);
 
@@ -145,7 +153,7 @@ abstract class _RingCommand extends _BellCommand {
 
   @override
   Future<int> run() async {
-    final ringing = this.ringing(voice, Random(seed));
+    final ringing = this.ringing(voice, Random(seed)).inRoom(room);
     out.writeln(describeRinging(name, bell, size, seed, ringing));
     final wav = wavBytes(ringing.render());
 
@@ -185,7 +193,8 @@ String describeRinging(
     '$name: ${bell.name} at size $size, '
         '${voice.dominantHz.toStringAsFixed(0)} Hz, '
         'decay ${s(voice.dominantTau)} (sustain ${voice.sustain}), '
-        'warmth ${voice.warmth}, seed $seed',
+        'warmth ${voice.warmth}, room ${ringing.room.level} '
+        '(${s(ringing.room.seconds)}), seed $seed',
   ];
   for (final strike in ringing.strikes) {
     lines.add('  ${s(strike.at).padLeft(8)}  strike, '
@@ -398,8 +407,8 @@ class BellCommand extends _BellCommand {
         final listening = keys.listen((key) {
           switch (key) {
             case ' ':
-              unawaited(speaker.play(wavBytes(singleRinging(voice, random)
-                  .render())));
+              unawaited(speaker.play(wavBytes(
+                  singleRinging(voice, random).inRoom(room).render())));
             case 'd':
               unawaited(speaker.stopAll());
             case 'q':
@@ -450,8 +459,10 @@ class SitCommand extends _BellCommand {
     final voice = this.voice;
     final random = Random(seed);
     // Rendered before the clock starts, so that each bell is on time.
-    final opening = wavBytes(openingRinging(voice, random).render());
-    final closing = wavBytes(closingRinging(voice, random).render());
+    final opening =
+        wavBytes(openingRinging(voice, random).inRoom(room).render());
+    final closing =
+        wavBytes(closingRinging(voice, random).inRoom(room).render());
     final speaker = await openSpeaker();
 
     var session = MeditationSession(

@@ -35,14 +35,14 @@ void main() {
 
     test('the closing is over soon after its last strike', () {
       // The closing ends with the striker laid on the bowl, so there is no
-      // tail to wait out after the third strike, where the opening has one.
+      // ring to wait out after the third strike, only the room.
       final session = sessionOf();
       final lastStrike = Duration(
           microseconds:
               (2 * strikeInterval(Bell.inkin.voiceAt(1)) * 1e6).round());
       expect(session.closingRing, lessThan(session.openingRing));
       expect(session.closingRing - lastStrike,
-          lessThan(const Duration(milliseconds: 1500)));
+          lessThan(const Duration(milliseconds: 2500)));
     });
   });
 

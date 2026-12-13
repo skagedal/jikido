@@ -58,13 +58,13 @@ void main() {
 
     const golden = <int, double>{
       0: 0.0,
-      100: -0.357897850991853,
-      8000: 0.3287119427245673,
-      16000: 0.28634662638471214,
-      17000: 0.21117531983687443,
-      20000: -0.1359794243928451,
-      30000: -0.001677483834437293,
-      34000: -0.010751160727159379,
+      100: -0.3917584651503619,
+      8000: 0.3154729328063092,
+      16000: 0.19487681970879103,
+      17000: 0.21691270293908343,
+      20000: -0.2398020469525399,
+      30000: 0.106925276393793,
+      34000: -0.03322493000221108,
     };
 
     golden.forEach((index, expected) {
@@ -88,24 +88,25 @@ void main() {
       ),
     ];
     final seconds = sequenceSeconds(voice, strikes);
-    expect(seconds, closeTo(1.169, tolerance));
+    expect(seconds, closeTo(2.6217068523138316, tolerance));
     final samples =
         renderSequence(voice, strikes, tailSeconds: seconds - 0.5);
 
-    expect(samples.length, 37408);
+    expect(samples.length, 83894);
 
     const golden = <int, double>{
-      100: -0.4973876026075293,
-      16000: 0.3979494752973188,
-      16300: 0.15132429683703755,
-      16480: -0.08620221615474614,
-      16500: -0.4596830338875706,
-      16600: -0.8379754628947664,
-      17000: -0.04067665647053052,
-      17500: 0.14137457370550383,
-      18000: -0.11239655659550402,
-      20000: -0.05943135323375813,
-      37407: 8.54041957839173e-08,
+      100: -0.48400119453591445,
+      16000: 0.24076215810732626,
+      16300: 0.20665707740786488,
+      16480: 0.06709497298335416,
+      16500: -0.2949597221908097,
+      16600: -0.7640848276745225,
+      17000: -0.05725440399719882,
+      17500: 0.04943056634018691,
+      18000: 0.024607537108574887,
+      20000: 0.013797554695877946,
+      40000: 0.0023877956966331902,
+      83893: -9.767160188731905e-10,
     };
 
     golden.forEach((index, expected) {
@@ -119,7 +120,7 @@ void main() {
       const BellStrike(at: 0, contact: 0.11),
       const BellStrike(
           at: 0.5, dampAfter: 0.25, dampTau: 0.05, contact: 0.73),
-    ]), closeTo(1.836, tolerance));
+    ]), closeTo(3.288706852313832, tolerance));
     expect(strikeInterval(voice), closeTo(2.4, tolerance));
     expect(voice.dominantTau, closeTo(1.9912760214271032, tolerance));
   });
@@ -199,7 +200,12 @@ void main() {
     // The hum is the last partial to die under the striker, its decay time
     // as much longer than the pitch partial's as its frequency is lower.
     expect(closing.seconds,
-        closeTo(5 + 0.5 + stopRamp + 0.1 * partials[dominantIndex].ratio * 8,
+        closeTo(
+            5 +
+                0.5 +
+                stopRamp +
+                0.1 * partials[dominantIndex].ratio * 8 +
+                const Room().seconds,
             1e-12));
   });
 
