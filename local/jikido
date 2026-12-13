@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+#
+# Jikido in the terminal: the bells and the sitting, on this computer.
+#
+#   ./local/jikido --help
+#   ./local/jikido play closing --damp-after 0.8
+#
+# Runs bin/jikido.dart on the Flutter SDK pinned in .fvmrc. It runs from the
+# caller's directory rather than the repository's, so that a relative
+# `--output` lands where you are.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+
+if ! command -v fvm >/dev/null 2>&1; then
+    echo "jikido: fvm is required; see https://fvm.app." >&2
+    exit 1
+fi
+
+# fvm only finds the pinned SDK from inside the project, so ask it there for
+# where its SDKs live, and take the version from .fvmrc.
+version="$(sed -n 's/.*"flutter": *"\([^"]*\)".*/\1/p' "$root/.fvmrc")"
+cache="$(cd "$root" && fvm api context |
+    sed -n 's/.*"versionsCachePath": *"\([^"]*\)".*/\1/p')"
+dart="$cache/$version/bin/dart"
+
+if [ ! -x "$dart" ]; then
+    (cd "$root" && fvm install >&2)
+fi
+
+exec "$dart" run "$root/bin/jikido.dart" "$@"

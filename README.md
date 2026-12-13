@@ -157,14 +157,14 @@ python3 tool/synthesize_bells.py
 ### Listening on the computer
 
 The same Dart synthesizer runs in a terminal, so the bells can be tuned
-without a phone. It plays through `afplay` on macOS, or `paplay`, `aplay` or
-`ffplay` elsewhere.
+without a phone. `local/jikido` runs `bin/jikido.dart` on the pinned SDK, and
+plays through `afplay` on macOS, or `paplay`, `aplay` or `ffplay` elsewhere.
 
 ```
-fvm dart run bin/jikido.dart play opening --sustain 3 --interval 5
-fvm dart run bin/jikido.dart play closing --damp-after 0.8 --close-gap 2
-fvm dart run bin/jikido.dart sit --duration 20m --prepare 30s
-fvm dart run bin/jikido.dart bell --bell keisu
+./local/jikido play opening --sustain 3 --interval 5
+./local/jikido play closing --damp-after 0.8 --close-gap 2
+./local/jikido sit --duration 20m --prepare 30s
+./local/jikido bell --bell keisu
 ```
 
 `play` rings the opening or the closing at once, with every part of its shape
