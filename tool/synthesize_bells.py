@@ -100,11 +100,18 @@ DOMINANT_Q = 20300
 # long the bell is allowed to ring before the hand arrives, and `DAMPED_TAU`
 # how fast it dies once it does. Real damped strikes fall 20 dB in 0.05-0.17 s,
 # against 2.5-4.7 s for one left to ring, but a hand that arrives that soon
-# leaves little more than the clack of the striker. Letting the bright upper
-# partials sound first — the third is gone in a third of a second anyway —
-# keeps the closing strike a strike of the bell, which is what it is.
-DAMPED_AFTER = 0.25
-DAMPED_TAU = 0.05
+# leaves little more than the clack of the striker, and the close is heard as
+# the ring being cut off rather than as a third strike. Letting the strike
+# sound for most of a second, and a hand a little softer than the fastest,
+# makes it a strike of the bell that is then stopped, which is what it is.
+DAMPED_AFTER = 0.6
+DAMPED_TAU = 0.08
+
+# The opening rings well past the measured bell — twice its decay time — so
+# that it carries on into the first minutes of the sitting, and its strikes
+# come at a little over half again the closing's pace.
+OPENING_SUSTAIN = 2.0
+OPENING_PACE = 1.6
 
 SAMPLE_RATE = 32000
 
@@ -165,6 +172,8 @@ class Voice:
     name: str
     # The pitch you hear, in Hz — the frequency of PARTIALS[DOMINANT].
     dominant_hz: float
+    # A multiplier on every decay time, which is the same as one on Q.
+    sustain: float = 1.0
 
     @property
     def hum_hz(self) -> float:
@@ -173,7 +182,7 @@ class Voice:
     @property
     def dominant_tau(self) -> float:
         """Decay time of the pitch partial, from the constant-Q rule."""
-        return DOMINANT_Q / (math.pi * self.dominant_hz)
+        return self.sustain * DOMINANT_Q / (math.pi * self.dominant_hz)
 
     def scaled(self, size: float) -> "Voice":
         """This bell made larger (`size` > 1) or smaller (`size` < 1).
@@ -182,7 +191,13 @@ class Voice:
         the ring time follows on its own — which is why there is one knob
         here and not two.
         """
-        return Voice(name=self.name, dominant_hz=self.dominant_hz / size)
+        return Voice(name=self.name, dominant_hz=self.dominant_hz / size,
+                     sustain=self.sustain)
+
+    def sustained(self, sustain: float) -> "Voice":
+        """This bell ringing `sustain` times as long."""
+        return Voice(name=self.name, dominant_hz=self.dominant_hz,
+                     sustain=sustain)
 
 
 # The default sizes. The inkin's pitch is the one measured from the single
@@ -204,6 +219,8 @@ class Strike:
     # Seconds after this strike at which the bell is damped, or None to let
     # it ring out.
     damp_after: float | None = None
+    # How fast the bell dies once damped.
+    damp_tau: float = DAMPED_TAU
     # Where on the rim the bell was struck, as a phase in turns. It decides
     # the balance within each mode pair, and so how the warble sits. Varying
     # it is what keeps three strikes from sounding like one strike pasted
@@ -310,7 +327,7 @@ def render_sequence(
     for strike in strikes:
         if strike.damp_after is not None:
             _damp(out, int((strike.at + strike.damp_after) * sample_rate),
-                  sample_rate)
+                  strike.damp_tau, sample_rate)
 
     # Fade the end so the file cannot stop on a discontinuity, or on a bell
     # still audibly ringing.
@@ -326,13 +343,14 @@ def render_sequence(
     return out
 
 
-def _damp(samples: list[float], from_sample: int, sample_rate: int) -> None:
+def _damp(samples: list[float], from_sample: int, tau: float,
+          sample_rate: int) -> None:
     """Lays the striker on the bowl: everything after `from_sample` dies fast.
 
     In place, and applied to the whole mix rather than to one strike, because
     the hand stops whatever the bell happens to be doing.
     """
-    decay = math.exp(-1.0 / (DAMPED_TAU * sample_rate))
+    decay = math.exp(-1.0 / (tau * sample_rate))
     gain = 1.0
     for n in range(from_sample, len(samples)):
         samples[n] *= gain
@@ -340,7 +358,11 @@ def _damp(samples: list[float], from_sample: int, sample_rate: int) -> None:
 
 
 def opening(voice: Voice, interval: float, rng: random.Random) -> list[Strike]:
-    """Three strikes, ringing out. This opens a period of zazen."""
+    """Three strikes, ringing out. This opens a period of zazen.
+
+    Render them on `voice.sustained(OPENING_SUSTAIN)`, at
+    `strike_interval(voice) * OPENING_PACE`.
+    """
     return [
         Strike(at=i * interval,
                gain=gain,
@@ -350,11 +372,11 @@ def opening(voice: Voice, interval: float, rng: random.Random) -> list[Strike]:
 
 
 def closing(voice: Voice, interval: float, rng: random.Random) -> list[Strike]:
-    """Two strikes ringing, then a third that is stopped. This closes a
+    """Strike, strike, and a third strike stopped by the hand. This closes a
     period of zazen.
 
-    The striker is laid on the bowl straight after the last strike rather
-    than lifted away, so the ring is stopped rather than allowed to fade.
+    The striker is laid on the bowl after the last strike rather than lifted
+    away, so the ring is stopped rather than allowed to fade.
     It is how a period ends in a zendo, and it is unmistakable: the sitting
     is over, not fading out.
     """
@@ -376,13 +398,14 @@ def sequence_seconds(voice: Voice, strikes: list[Strike]) -> float:
     asset needs it to stay under the 30 seconds iOS will accept.
     """
     last_strike = max(strike.at for strike in strikes)
-    dampings = [strike.at + strike.damp_after for strike in strikes
-                if strike.damp_after is not None]
-    # A damping only ends the sequence if nothing is struck after it.
-    final = [d for d in dampings if d >= last_strike]
-    if final:
-        # Eight time constants is 70 dB down, which is silence.
-        return max(final) + DAMPED_TAU * 8
+    # A damping only ends the sequence if nothing is struck after it. Eight
+    # time constants is 70 dB down, which is silence.
+    silences = [strike.at + strike.damp_after + strike.damp_tau * 8
+                for strike in strikes
+                if strike.damp_after is not None
+                and strike.at + strike.damp_after >= last_strike]
+    if silences:
+        return max(silences)
     return last_strike + min(voice.dominant_tau * RING_OUT_TAUS, MAX_TAIL_SECONDS)
 
 
@@ -390,9 +413,9 @@ def strike_interval(voice: Voice) -> float:
     """Seconds between strikes.
 
     The recordings sit at 1.4-1.8 s, but those are demonstrations rather than
-    zazen. Struck this close together the three strikes run into one gesture;
-    at 2.4 s each is given room to be its own, which is what opening a period
-    of sitting wants. A bigger bell is given longer still, because the ring it
+    zazen. Struck this close together the strikes run into one gesture; at
+    2.4 s each is given room to be its own. The opening is slower still; see
+    `OPENING_PACE`. A bigger bell is given longer still, because the ring it
     is leaving room for is longer.
     """
     return 2.4 * max(1.0, (3245.0 / voice.dominant_hz) ** 0.5)

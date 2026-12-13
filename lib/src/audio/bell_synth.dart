@@ -70,12 +70,16 @@ const int dominantIndex = 1;
 const double dominantQ = 20300;
 
 /// The striker laid on the bowl rather than lifted away: how long the bell
-/// rings before the hand arrives, and how fast it dies once it does. Later
-/// than the 0.05-0.17 s real damped strikes take to fall 20 dB, so that the
-/// closing strike is heard as a strike rather than as the clack of the
-/// striker. See `DAMPED_AFTER` in the Python reference.
-const double dampedAfter = 0.25;
-const double dampedTau = 0.05;
+/// rings before the hand arrives, and how fast it dies once it does.
+///
+/// Real damped strikes fall 20 dB in 0.05-0.17 s, but a hand that arrives
+/// that soon after the strike leaves little more than the clack of the
+/// striker, and the closing is heard as the ring being cut off rather than as
+/// a third strike. Long enough for the strike to be heard as one, and a hand
+/// a little softer than the fastest, makes the close a strike that is then
+/// stopped. See `DAMPED_AFTER` in the Python reference.
+const double dampedAfter = 0.6;
+const double dampedTau = 0.08;
 
 const int sampleRate = 32000;
 
@@ -130,29 +134,40 @@ int contactSeed(double contact) =>
 
 /// A bell, as the synthesizer sees it.
 class BellVoice {
-  const BellVoice({required this.dominantHz});
+  const BellVoice({required this.dominantHz, this.sustain = 1.0});
 
   /// The pitch you hear, in Hz — the frequency of `partials[dominantIndex]`.
   final double dominantHz;
 
+  /// How much longer than [dominantQ] says the bell rings: a multiplier on
+  /// every decay time, which is the same as a multiplier on Q.
+  final double sustain;
+
   double get humHz => dominantHz / partials[dominantIndex].ratio;
 
   /// Decay time of the pitch partial, from the constant-Q rule.
-  double get dominantTau => dominantQ / (pi * dominantHz);
+  double get dominantTau => sustain * dominantQ / (pi * dominantHz);
 
   /// This bell made larger ([size] > 1) or smaller ([size] < 1).
   ///
   /// Frequency goes inversely with size, and because Q is held constant the
   /// ring time follows on its own — which is why there is one control here
   /// and not two.
-  BellVoice scaled(double size) => BellVoice(dominantHz: dominantHz / size);
+  BellVoice scaled(double size) =>
+      BellVoice(dominantHz: dominantHz / size, sustain: sustain);
+
+  /// This bell ringing [sustain] times as long.
+  BellVoice sustained(double sustain) =>
+      BellVoice(dominantHz: dominantHz, sustain: sustain);
 
   @override
   bool operator ==(Object other) =>
-      other is BellVoice && other.dominantHz == dominantHz;
+      other is BellVoice &&
+      other.dominantHz == dominantHz &&
+      other.sustain == sustain;
 
   @override
-  int get hashCode => dominantHz.hashCode;
+  int get hashCode => Object.hash(dominantHz, sustain);
 }
 
 /// One strike within a sequence.
@@ -161,6 +176,7 @@ class BellStrike {
     required this.at,
     this.gain = 1.0,
     this.dampAfter,
+    this.dampTau = dampedTau,
     this.contact = 0.0,
   });
 
@@ -172,6 +188,9 @@ class BellStrike {
   /// Seconds after this strike at which the bell is damped, or null to let it
   /// ring out.
   final double? dampAfter;
+
+  /// How fast the bell dies once damped.
+  final double dampTau;
 
   /// Where on the rim the bell was struck, as a phase in turns.
   final double contact;
@@ -289,7 +308,8 @@ Float64List renderSequence(
   for (final strike in strikes) {
     final dampAfter = strike.dampAfter;
     if (dampAfter != null) {
-      _damp(out, ((strike.at + dampAfter) * rate).toInt(), rate);
+      _damp(out, ((strike.at + dampAfter) * rate).toInt(), strike.dampTau,
+          rate);
     }
   }
 
@@ -316,8 +336,8 @@ Float64List renderSequence(
 }
 
 /// Lays the striker on the bowl: everything from [fromSample] dies fast.
-void _damp(Float64List samples, int fromSample, int rate) {
-  final decay = exp(-1.0 / (dampedTau * rate));
+void _damp(Float64List samples, int fromSample, double tau, int rate) {
+  final decay = exp(-1.0 / (tau * rate));
   var gain = 1.0;
   for (var n = max(0, fromSample); n < samples.length; n++) {
     samples[n] *= gain;
@@ -333,78 +353,158 @@ void _damp(Float64List samples, int fromSample, int rate) {
 /// not over until this has elapsed.
 double sequenceSeconds(BellVoice voice, List<BellStrike> strikes) {
   final lastStrike = strikes.map((s) => s.at).reduce(max);
-  final dampings = <double>[
+  // A damping only ends the sequence if nothing is struck after it. Eight
+  // time constants is 70 dB down, which is silence.
+  final silences = <double>[
     for (final strike in strikes)
-      if (strike.dampAfter != null) strike.at + strike.dampAfter!,
+      if (strike.dampAfter != null && strike.at + strike.dampAfter! >= lastStrike)
+        strike.at + strike.dampAfter! + strike.dampTau * 8,
   ];
-  // A damping only ends the sequence if nothing is struck after it.
-  final finalDampings = dampings.where((d) => d >= lastStrike);
-  if (finalDampings.isNotEmpty) {
-    // Eight time constants is 70 dB down, which is silence.
-    return finalDampings.reduce(max) + dampedTau * 8;
+  if (silences.isNotEmpty) {
+    return silences.reduce(max);
   }
   return lastStrike + min(voice.dominantTau * ringOutTaus, maxTailSeconds);
 }
 
-/// How long the opening sequence rings for at this size.
-///
-/// The contact points do not affect the timing, only the sound, so it does
-/// not matter which ones these are.
-double openingSeconds(BellVoice voice) =>
-    sequenceSeconds(voice, openingStrikes(voice, Random(0)));
-
-/// How long the closing sequence rings for at this size. Much shorter than
-/// [openingSeconds], because it ends under the hand rather than fading.
-double closingSeconds(BellVoice voice) =>
-    sequenceSeconds(voice, closingStrikes(voice, Random(0)));
-
-/// Seconds between strikes.
+/// Seconds between strikes, at the closing's pace.
 ///
 /// The recordings sit at 1.4-1.8 s, but those are demonstrations rather than
-/// zazen. At 2.4 s each strike is given room to be its own, which is what
-/// opening a period of sitting wants. A bigger bell is given longer still,
-/// because the ring it is leaving room for is longer.
+/// zazen. At 2.4 s each strike is given room to be its own. A bigger bell is
+/// given longer still, because the ring it is leaving room for is longer.
 double strikeInterval(BellVoice voice) =>
     2.4 * max(1.0, sqrt(3245.0 / voice.dominantHz));
 
-/// Three strikes, ringing out. This opens a period of zazen.
-List<BellStrike> openingStrikes(BellVoice voice, Random random) {
-  final interval = strikeInterval(voice);
-  const gains = <double>[0.94, 1.0, 0.90];
-  return <BellStrike>[
-    for (var i = 0; i < gains.length; i++)
-      BellStrike(
-        at: i * interval,
-        gain: gains[i],
-        contact: random.nextDouble(),
-      ),
-  ];
+/// A bell and what is struck on it: everything needed to render a sequence
+/// or to know how long it lasts.
+class Ringing {
+  const Ringing(this.voice, this.strikes);
+
+  final BellVoice voice;
+  final List<BellStrike> strikes;
+
+  /// From the first strike to silence.
+  double get seconds => sequenceSeconds(voice, strikes);
+
+  Float64List render({int rate = sampleRate, bool normalize = true}) {
+    final last = strikes.map((s) => s.at).reduce(max);
+    return renderSequence(voice, strikes,
+        tailSeconds: seconds - last, rate: rate, normalize: normalize);
+  }
 }
 
-/// Two strikes ringing, then a third that is stopped. This closes a period
-/// of zazen.
+/// How the opening is rung.
+class OpeningShape {
+  const OpeningShape({
+    this.strikes = 3,
+    this.interval,
+    this.sustain = openingSustain,
+  });
+
+  final int strikes;
+
+  /// Seconds between strikes, or null for [openingInterval].
+  final double? interval;
+
+  /// Multiplier on the bell's decay times; see [BellVoice.sustain].
+  final double sustain;
+
+  double intervalFor(BellVoice voice) => interval ?? openingInterval(voice);
+}
+
+/// The opening is unhurried: each strike is left to bloom before the next,
+/// at a little over half again the closing's pace.
+double openingInterval(BellVoice voice) => strikeInterval(voice) * 1.6;
+
+/// The opening rings well past the measured bell — twice its decay time — so
+/// that it carries on into the first minutes of the sitting rather than
+/// being over before anyone has settled.
+const double openingSustain = 2.0;
+
+/// Three strikes, ringing out. This opens a period of zazen.
+Ringing openingRinging(
+  BellVoice voice,
+  Random random, [
+  OpeningShape shape = const OpeningShape(),
+]) {
+  final interval = shape.intervalFor(voice);
+  const gains = <double>[0.94, 1.0, 0.90];
+  return Ringing(voice.sustained(voice.sustain * shape.sustain), <BellStrike>[
+    for (var i = 0; i < shape.strikes; i++)
+      BellStrike(
+        at: i * interval,
+        gain: gains[i % gains.length],
+        contact: random.nextDouble(),
+      ),
+  ]);
+}
+
+/// How the closing is rung.
+class ClosingShape {
+  const ClosingShape({
+    this.interval,
+    this.closeGap,
+    this.closeGain = 1.0,
+    this.dampAfter = dampedAfter,
+    this.dampTau = dampedTau,
+    this.sustain = 1.0,
+  });
+
+  /// Seconds between the two ringing strikes, or null for [strikeInterval].
+  final double? interval;
+
+  /// Seconds from the second strike to the stopped one, or null for the
+  /// same as [interval].
+  final double? closeGap;
+
+  final double closeGain;
+  final double dampAfter;
+  final double dampTau;
+  final double sustain;
+
+  double intervalFor(BellVoice voice) => interval ?? strikeInterval(voice);
+
+  double closeGapFor(BellVoice voice) => closeGap ?? intervalFor(voice);
+}
+
+/// Strike, strike, and a third strike stopped by the hand. This closes a
+/// period of zazen.
 ///
-/// The striker is laid on the bowl straight after the last strike rather
-/// than lifted away, so the ring is stopped rather than allowed to fade. It
-/// is how a period ends in a zendo, and it is unmistakable: the sitting is
-/// over, not fading out.
-List<BellStrike> closingStrikes(BellVoice voice, Random random) {
-  final interval = strikeInterval(voice);
-  return <BellStrike>[
+/// The striker is laid on the bowl after the last strike rather than lifted
+/// away, so the ring is stopped rather than allowed to fade. It is how a
+/// period ends in a zendo, and it is unmistakable: the sitting is over, not
+/// fading out.
+Ringing closingRinging(
+  BellVoice voice,
+  Random random, [
+  ClosingShape shape = const ClosingShape(),
+]) {
+  final interval = shape.intervalFor(voice);
+  return Ringing(voice.sustained(voice.sustain * shape.sustain), <BellStrike>[
     BellStrike(at: 0, gain: 1.0, contact: random.nextDouble()),
     BellStrike(at: interval, gain: 0.95, contact: random.nextDouble()),
     BellStrike(
-      at: 2 * interval,
-      gain: 1.0,
-      dampAfter: dampedAfter,
+      at: interval + shape.closeGapFor(voice),
+      gain: shape.closeGain,
+      dampAfter: shape.dampAfter,
+      dampTau: shape.dampTau,
       contact: random.nextDouble(),
     ),
-  ];
+  ]);
 }
 
 /// A single strike, for the free-play bell.
-List<BellStrike> singleStrike(Random random) =>
-    <BellStrike>[BellStrike(at: 0, gain: 1.0, contact: random.nextDouble())];
+Ringing singleRinging(BellVoice voice, Random random) => Ringing(
+    voice, <BellStrike>[BellStrike(at: 0, gain: 1.0, contact: random.nextDouble())]);
+
+/// How long the opening rings for. The contact points do not affect the
+/// timing, only the sound, so it does not matter which ones these are.
+double openingSeconds(BellVoice voice) =>
+    openingRinging(voice, Random(0)).seconds;
+
+/// How long the closing rings for. Much shorter than [openingSeconds],
+/// because it ends under the hand rather than fading.
+double closingSeconds(BellVoice voice) =>
+    closingRinging(voice, Random(0)).seconds;
 
 /// Wraps samples in a 16-bit mono WAV, which is what the player wants.
 Uint8List wavBytes(Float64List samples, {int rate = sampleRate}) {

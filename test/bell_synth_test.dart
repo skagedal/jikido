@@ -50,7 +50,7 @@ void main() {
     final strikes = <BellStrike>[
       const BellStrike(at: 0, gain: 1.0, contact: 0.11),
       const BellStrike(
-          at: 0.5, gain: 0.95, dampAfter: dampedAfter, contact: 0.73),
+          at: 0.5, gain: 0.95, dampAfter: 0.25, dampTau: 0.05, contact: 0.73),
     ];
     final samples = renderSequence(voice, strikes, tailSeconds: 0.6);
 
@@ -76,7 +76,8 @@ void main() {
   test('the derived quantities match the reference', () {
     expect(sequenceSeconds(voice, <BellStrike>[
       const BellStrike(at: 0, contact: 0.11),
-      const BellStrike(at: 0.5, dampAfter: dampedAfter, contact: 0.73),
+      const BellStrike(
+          at: 0.5, dampAfter: 0.25, dampTau: 0.05, contact: 0.73),
     ]), closeTo(1.15, tolerance));
     expect(strikeInterval(voice), closeTo(2.4, tolerance));
     expect(voice.dominantTau, closeTo(1.9912760214271032, tolerance));
@@ -101,7 +102,8 @@ void main() {
     // first strike would ring on underneath and dominate the tail.
     final strikes = <BellStrike>[
       const BellStrike(at: 0, gain: 1.0, contact: 0.2),
-      const BellStrike(at: 0.5, gain: 0.3, dampAfter: 0.02, contact: 0.6),
+      const BellStrike(
+          at: 0.5, gain: 0.3, dampAfter: 0.02, dampTau: 0.05, contact: 0.6),
     ];
     final samples = renderSequence(voice, strikes, tailSeconds: 1.0,
         normalize: false);
@@ -134,6 +136,26 @@ void main() {
     expect(big.dominantTau, closeTo(small.dominantTau * 2, 1e-12),
         reason: 'constant Q is what ties pitch and ring together, so that '
             'size is one control rather than two');
+  });
+
+  test('the opening rings slower and longer than the closing', () {
+    final random = Random(0);
+    final opening = openingRinging(voice, random);
+    final closing = closingRinging(voice, random);
+
+    expect(opening.strikes[1].at, greaterThan(closing.strikes[1].at));
+    expect(opening.voice.dominantTau, closeTo(2 * voice.dominantTau, 1e-12));
+    expect(closing.voice, voice);
+  });
+
+  test('the closing ends under the hand, a little after the third strike',
+      () {
+    final closing = closingRinging(voice, Random(0),
+        const ClosingShape(interval: 2, closeGap: 3, dampAfter: 0.5,
+            dampTau: 0.1));
+
+    expect(closing.strikes.map((s) => s.at), <double>[0, 2, 5]);
+    expect(closing.seconds, closeTo(5 + 0.5 + 0.1 * 8, 1e-12));
   });
 
   test('the WAV wrapper is a WAV', () {

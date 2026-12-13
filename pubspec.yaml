@@ -45,6 +45,7 @@ dependencies:
   shared_preferences: ^2.5.5
   flutter_foreground_task: ^11.0.1
   material_ui: ^1.11.1
+  args: ^2.7.0
 
 dev_dependencies:
   flutter_test:

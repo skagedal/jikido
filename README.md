@@ -154,6 +154,25 @@ default size. Re-run the script from this directory after changing the model:
 python3 tool/synthesize_bells.py
 ```
 
+### Listening on the computer
+
+The same Dart synthesizer runs in a terminal, so the bells can be tuned
+without a phone. It plays through `afplay` on macOS, or `paplay`, `aplay` or
+`ffplay` elsewhere.
+
+```
+fvm dart run bin/jikido.dart play opening --sustain 3 --interval 5
+fvm dart run bin/jikido.dart play closing --damp-after 0.8 --close-gap 2
+fvm dart run bin/jikido.dart sit --duration 20m --prepare 30s
+fvm dart run bin/jikido.dart bell --bell keisu
+```
+
+`play` rings the opening or the closing at once, with every part of its shape
+an option; `--help` lists them and their defaults, and `--output` writes a
+WAV. Each run prints the seed it used, and `--seed` plays that same sound
+again. `sit` is a whole sitting, timed as the app times it, and `bell` is the
+free-play bell.
+
 ## Building
 
 The Flutter SDK version is pinned in `.fvmrc` and installed with
