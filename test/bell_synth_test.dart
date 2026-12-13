@@ -29,15 +29,15 @@ void main() {
 
     const golden = <int, double>{
       0: -0.0,
-      1: 0.0025875690063850007,
-      7: -0.020732257457853995,
-      64: 0.29112109840156575,
-      100: 0.2734672732778063,
-      1000: 0.9557312110378476,
-      5000: -0.7883202943226862,
-      12345: 0.17145129922083097,
-      20000: -0.5413627951828298,
-      31999: -0.6284157298023565,
+      1: 0.002669625820427322,
+      7: -0.00961666098268061,
+      64: 0.4780904280598835,
+      100: 0.05317517507272562,
+      1000: 0.9036928095247722,
+      5000: -0.9662513495089924,
+      12345: 0.23599316758401656,
+      20000: -0.6459955589892628,
+      31999: -0.6616149428802998,
     };
 
     golden.forEach((index, expected) {
@@ -58,13 +58,52 @@ void main() {
 
     const golden = <int, double>{
       0: 0.0,
-      100: -0.3280907614227558,
-      8000: 0.31270260828847407,
-      16000: 0.2772525574354021,
-      17000: 0.37125166970841084,
-      20000: -0.13691331508700808,
-      30000: -0.0012255648568504848,
-      34000: 7.769608859282338e-05,
+      100: -0.357897850991853,
+      8000: 0.3287119427245673,
+      16000: 0.28634662638471214,
+      17000: 0.21117531983687443,
+      20000: -0.1359794243928451,
+      30000: -0.0031014345572658816,
+      34000: 0.0008210892675395272,
+    };
+
+    golden.forEach((index, expected) {
+      expect(samples[index], closeTo(expected, tolerance),
+          reason: 'sample $index');
+    });
+  });
+
+  test('a strike stopped by the striker, clank and all, matches the Python '
+      'reference', () {
+    final strikes = <BellStrike>[
+      const BellStrike(at: 0, gain: 1.0, contact: 0.11),
+      const BellStrike(
+        at: 0.5,
+        gain: 1.0,
+        dampAfter: 0.015,
+        dampTau: 0.03,
+        clank: Clank(),
+        contact: 0.73,
+      ),
+    ];
+    final seconds = sequenceSeconds(voice, strikes);
+    expect(seconds, closeTo(0.835, tolerance));
+    final samples =
+        renderSequence(voice, strikes, tailSeconds: seconds - 0.5);
+
+    expect(samples.length, 26720);
+
+    const golden = <int, double>{
+      100: -0.4109520406848516,
+      16000: 0.328794180043006,
+      16300: 0.1250272991613954,
+      16480: -0.15126962054147028,
+      16500: -0.18591192189932193,
+      16600: -0.6846209881558689,
+      17000: -0.06555421828564605,
+      17500: 0.17783368098264657,
+      18000: -0.18016057011885836,
+      26719: -3.7092723582638517e-07,
     };
 
     golden.forEach((index, expected) {
@@ -148,14 +187,26 @@ void main() {
     expect(closing.voice, voice);
   });
 
-  test('the closing ends under the hand, a little after the third strike',
+  test('the closing ends under the striker, a little after the third strike',
       () {
     final closing = closingRinging(voice, Random(0),
         const ClosingShape(interval: 2, closeGap: 3, dampAfter: 0.5,
-            dampTau: 0.1));
+            dampTau: 0.1, clank: Clank(tau: 0.05)));
 
     expect(closing.strikes.map((s) => s.at), <double>[0, 2, 5]);
     expect(closing.seconds, closeTo(5 + 0.5 + 0.1 * 8, 1e-12));
+  });
+
+  test('warmth tilts the bell towards the hum', () {
+    const measured = BellVoice(dominantHz: 3245.0, warmth: 0);
+    final hum = partials.first;
+    final pitch = partials[dominantIndex];
+
+    expect(measured.levelOf(hum), hum.amplitude);
+    expect(voice.levelOf(pitch), pitch.amplitude,
+        reason: 'the pitch partial is the reference the tilt pivots on');
+    expect(voice.levelOf(hum), greaterThan(measured.levelOf(hum)));
+    expect(voice.levelOf(partials[2]), lessThan(measured.levelOf(partials[2])));
   });
 
   test('the WAV wrapper is a WAV', () {

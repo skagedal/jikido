@@ -96,16 +96,36 @@ DOMINANT = 1
 # lower and longer together — from one number instead of two.
 DOMINANT_Q = 20300
 
-# The striker laid on the bowl rather than lifted away. `DAMPED_AFTER` is how
-# long the bell is allowed to ring before the hand arrives, and `DAMPED_TAU`
-# how fast it dies once it does. Real damped strikes fall 20 dB in 0.05-0.17 s,
-# against 2.5-4.7 s for one left to ring, but a hand that arrives that soon
-# leaves little more than the clack of the striker, and the close is heard as
-# the ring being cut off rather than as a third strike. Letting the strike
-# sound for most of a second, and a hand a little softer than the fastest,
-# makes it a strike of the bell that is then stopped, which is what it is.
-DAMPED_AFTER = 0.6
-DAMPED_TAU = 0.08
+# A hand laid on the bowl: how fast the bell dies under it. Real damped
+# strikes fall 20 dB in 0.05-0.17 s.
+DAMPED_TAU = 0.05
+
+# The closing's last strike: the striker brought down onto the bell and left
+# there. The bell stops almost at once, and what is heard is the strike, a
+# metallic clank as the ringing metal meets the resting striker, and then
+# nothing.
+STOP_AFTER = 0.015
+STOP_TAU = 0.03
+
+# The clank, by default: its level against a strike of the bell, the decay
+# time of its lowest mode, and that mode's pitch — a small metal rod, the
+# inkin's striker, held in the hand.
+CLANK_LEVEL = 0.5
+CLANK_TAU = 0.04
+CLANK_HZ = 2400.0
+
+# Modes of a free bar, which is what a striker held near one end is near
+# enough to: the ratios are the textbook ones, the levels a choice.
+STRIKER_RATIOS = (1.0, 2.756, 5.404, 8.933)
+STRIKER_LEVELS = (1.0, 0.6, 0.35, 0.2)
+
+# How far the balance of partials is tilted towards the low ones. As
+# measured, the pitch partial of an inkin is all there is to hear after the
+# first half second: a near-pure tone at 3.2 kHz, where the ear is most
+# sensitive, for the whole of the ring. A tilt of 1.0 lifts the hum about
+# 9 dB against it and takes the upper partials down a little, which is what
+# a softer striker does to a real bell. Zero is the bell as measured.
+WARMTH = 1.0
 
 # The opening rings well past the measured bell — twice its decay time — so
 # that it carries on into the first minutes of the sitting, and its strikes
@@ -174,6 +194,14 @@ class Voice:
     dominant_hz: float
     # A multiplier on every decay time, which is the same as one on Q.
     sustain: float = 1.0
+    # Spectral tilt: each partial's level is scaled by its ratio to the pitch
+    # partial, raised to minus this.
+    warmth: float = WARMTH
+
+    def level_of(self, partial: "Partial") -> float:
+        """The level of `partial` in this voice, after `warmth`."""
+        return partial.amplitude * (
+            partial.ratio / PARTIALS[DOMINANT].ratio) ** -self.warmth
 
     @property
     def hum_hz(self) -> float:
@@ -192,12 +220,12 @@ class Voice:
         here and not two.
         """
         return Voice(name=self.name, dominant_hz=self.dominant_hz / size,
-                     sustain=self.sustain)
+                     sustain=self.sustain, warmth=self.warmth)
 
     def sustained(self, sustain: float) -> "Voice":
         """This bell ringing `sustain` times as long."""
         return Voice(name=self.name, dominant_hz=self.dominant_hz,
-                     sustain=sustain)
+                     sustain=sustain, warmth=self.warmth)
 
 
 # The default sizes. The inkin's pitch is the one measured from the single
@@ -211,6 +239,16 @@ VOICES = [
 
 
 @dataclass(frozen=True)
+class Clank:
+    """The striker coming to rest on a ringing bell: its own short ring, and
+    the bell chattering against it as it is stopped."""
+
+    level: float = CLANK_LEVEL
+    tau: float = CLANK_TAU
+    hz: float = CLANK_HZ
+
+
+@dataclass(frozen=True)
 class Strike:
     """One strike within a sequence."""
 
@@ -221,6 +259,8 @@ class Strike:
     damp_after: float | None = None
     # How fast the bell dies once damped.
     damp_tau: float = DAMPED_TAU
+    # The sound of what damps it, starting as it does.
+    clank: Clank | None = None
     # Where on the rim the bell was struck, as a phase in turns. It decides
     # the balance within each mode pair, and so how the warble sits. Varying
     # it is what keeps three strikes from sounding like one strike pasted
@@ -269,7 +309,7 @@ def render_strike(
 
         for mode, weight in enumerate(split):
             detuned = frequency + (mode - 0.5) * partial.beat_hz
-            level = partial.amplitude * weight / norm
+            level = voice.level_of(partial) * weight / norm
             # An exponentially decaying sinusoid is a geometric sequence in
             # the complex plane, so it can be generated with one complex
             # multiply per sample instead of a sin() and an exp().
@@ -297,6 +337,56 @@ def render_strike(
         out[n] *= n / attack
 
     return out
+
+
+def render_clank(
+    voice: Voice,
+    clank: Clank,
+    length: int,
+    contact: float,
+    sample_rate: int = SAMPLE_RATE,
+) -> list[float]:
+    """Renders the striker coming to rest on `voice`."""
+    noise = Noise(contact_seed(contact) ^ 0x5BD1E995)
+    out = [0.0] * length
+    nyquist = sample_rate * 0.45
+
+    # The striker's own ring. Higher modes of a bar die faster.
+    for ratio, level in zip(STRIKER_RATIOS, STRIKER_LEVELS):
+        frequency = clank.hz * ratio
+        if frequency >= nyquist:
+            continue
+        tau = clank.tau / math.sqrt(ratio)
+        step = cmath.exp(complex(-1.0 / (tau * sample_rate),
+                                 2.0 * math.pi * frequency / sample_rate))
+        phasor = cmath.exp(complex(0.0, 2.0 * math.pi * noise.unit()))
+        for n in range(min(length, int(tau * 8 * sample_rate))):
+            out[n] += level * phasor.imag
+            phasor *= step
+
+    # The bell chattering against the striker: bright noise that comes in
+    # bursts, once each cycle of the bell's pitch, as the rim swings into the
+    # rod and away again.
+    previous = 0.0
+    for n in range(min(length, int(clank.tau * 8 * sample_rate))):
+        sample = noise.signed()
+        swing = max(0.0, math.sin(2.0 * math.pi * voice.dominant_hz * n / sample_rate))
+        out[n] += 0.6 * (sample - previous) * swing * math.exp(
+            -n / (clank.tau * sample_rate))
+        previous = sample
+
+    attack = int(sample_rate * 0.001)
+    for n in range(length):
+        out[n] *= clank.level * (n / attack if n < attack else 1.0)
+    return out
+
+
+def _ends_stopped(strikes: list[Strike]) -> bool:
+    """Whether the last thing that happens is the bell being stopped."""
+    last_strike = max(strike.at for strike in strikes)
+    return any(strike.damp_after is not None
+               and strike.at + strike.damp_after >= last_strike
+               for strike in strikes)
 
 
 def render_sequence(
@@ -329,9 +419,22 @@ def render_sequence(
             _damp(out, int((strike.at + strike.damp_after) * sample_rate),
                   strike.damp_tau, sample_rate)
 
+    # The clank is what does the damping, so it is not damped itself.
+    for strike in strikes:
+        if strike.damp_after is not None and strike.clank is not None:
+            offset = int((strike.at + strike.damp_after) * sample_rate)
+            if offset < total:
+                rendered = render_clank(voice, strike.clank, total - offset,
+                                        strike.contact, sample_rate)
+                for n, value in enumerate(rendered):
+                    out[offset + n] += strike.gain * value
+
     # Fade the end so the file cannot stop on a discontinuity, or on a bell
-    # still audibly ringing.
-    fade = min(int(sample_rate * max(0.5, tail_seconds * FADE_FRACTION)), total)
+    # still audibly ringing. One that was stopped is silent by the end
+    # already, and a long fade would reach back into the stopping.
+    fade_seconds = 0.01 if _ends_stopped(strikes) else max(
+        0.5, tail_seconds * FADE_FRACTION)
+    fade = min(int(sample_rate * fade_seconds), total)
     for n in range(fade):
         out[total - fade + n] *= 1.0 - n / fade
 
@@ -372,18 +475,19 @@ def opening(voice: Voice, interval: float, rng: random.Random) -> list[Strike]:
 
 
 def closing(voice: Voice, interval: float, rng: random.Random) -> list[Strike]:
-    """Strike, strike, and a third strike stopped by the hand. This closes a
-    period of zazen.
+    """Strike, strike, and a third strike on which the striker stays on the
+    bell. This closes a period of zazen.
 
-    The striker is laid on the bowl after the last strike rather than lifted
-    away, so the ring is stopped rather than allowed to fade.
+    The striker is not lifted away after the last strike, so the ring is
+    stopped with a short metallic clank rather than allowed to fade.
     It is how a period ends in a zendo, and it is unmistakable: the sitting
     is over, not fading out.
     """
     return [
         Strike(at=0.0, gain=1.0, contact=rng.uniform(0.0, 1.0)),
         Strike(at=interval, gain=0.95, contact=rng.uniform(0.0, 1.0)),
-        Strike(at=2 * interval, gain=1.0, damp_after=DAMPED_AFTER,
+        Strike(at=2 * interval, gain=1.0, damp_after=STOP_AFTER,
+               damp_tau=STOP_TAU, clank=Clank(),
                contact=rng.uniform(0.0, 1.0)),
     ]
 
@@ -400,7 +504,8 @@ def sequence_seconds(voice: Voice, strikes: list[Strike]) -> float:
     last_strike = max(strike.at for strike in strikes)
     # A damping only ends the sequence if nothing is struck after it. Eight
     # time constants is 70 dB down, which is silence.
-    silences = [strike.at + strike.damp_after + strike.damp_tau * 8
+    silences = [strike.at + strike.damp_after
+                + max(strike.damp_tau, strike.clank.tau if strike.clank else 0.0) * 8
                 for strike in strikes
                 if strike.damp_after is not None
                 and strike.at + strike.damp_after >= last_strike]

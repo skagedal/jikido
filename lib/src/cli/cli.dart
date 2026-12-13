@@ -73,6 +73,10 @@ abstract class _BellCommand extends Command<int> {
           defaultsTo: '1.0',
           help: 'Bell size: 1.0 as it comes, smaller below, larger above. '
               'The app offers 0.6 to 2.0.')
+      ..addOption('warmth',
+          defaultsTo: '$defaultWarmth',
+          help: 'Tilts the bell towards its low partials, as a softer striker '
+              'would. 0 is the bell as measured.')
       ..addOption('seed',
           help: 'Seed for where the striker lands. Printed when not given, '
               'so that a sound worth keeping can be heard again.');
@@ -91,7 +95,7 @@ abstract class _BellCommand extends Command<int> {
     return value;
   }
 
-  BellVoice get voice => bell.voiceAt(size);
+  BellVoice get voice => bell.voiceAt(size).warmed(number('warmth')!);
 
   late final int seed = integer('seed') ?? Random().nextInt(1 << 31);
 
@@ -180,15 +184,19 @@ String describeRinging(
   final lines = <String>[
     '$name: ${bell.name} at size $size, '
         '${voice.dominantHz.toStringAsFixed(0)} Hz, '
-        'decay ${s(voice.dominantTau)} (sustain ${voice.sustain}), seed $seed',
+        'decay ${s(voice.dominantTau)} (sustain ${voice.sustain}), '
+        'warmth ${voice.warmth}, seed $seed',
   ];
   for (final strike in ringing.strikes) {
     lines.add('  ${s(strike.at).padLeft(8)}  strike, '
         'gain ${strike.gain.toStringAsFixed(2)}');
     final dampAfter = strike.dampAfter;
     if (dampAfter != null) {
-      lines.add('  ${s(strike.at + dampAfter).padLeft(8)}  damped, '
-          'tau ${s(strike.dampTau)}');
+      final clank = strike.clank;
+      lines.add('  ${s(strike.at + dampAfter).padLeft(8)}  stopped, '
+          'tau ${s(strike.dampTau)}'
+          '${clank == null ? '' : ', clank ${clank.level} at '
+              '${clank.hz.toStringAsFixed(0)} Hz, tau ${s(clank.tau)}'}');
     }
   }
   lines.add('  ${s(ringing.seconds).padLeft(8)}  silent');
@@ -262,12 +270,25 @@ class PlayClosingCommand extends _RingCommand {
           defaultsTo: '1.0', help: 'How hard the stopped strike is struck.')
       ..addOption('damp-after',
           valueHelp: 'seconds',
-          defaultsTo: '$dampedAfter',
-          help: 'How long the stopped strike rings before the hand arrives.')
+          defaultsTo: '$stopAfter',
+          help: 'How long the stopped strike rings before the striker comes '
+              'to rest on the bell.')
       ..addOption('damp-tau',
           valueHelp: 'seconds',
-          defaultsTo: '$dampedTau',
-          help: 'How fast the bell dies under the hand. 8× this is silence.')
+          defaultsTo: '$stopTau',
+          help: 'How fast the bell dies under the striker. 8× this is '
+              'silence.')
+      ..addOption('clank',
+          defaultsTo: '$defaultClankLevel',
+          help: 'Level of the metallic clank as the striker comes to rest, '
+              'against a strike of the bell. 0 for none.')
+      ..addOption('clank-tau',
+          valueHelp: 'seconds',
+          defaultsTo: '$defaultClankTau',
+          help: 'How long the clank lasts. 8× this is silence.')
+      ..addOption('clank-hz',
+          defaultsTo: defaultClankHz.toStringAsFixed(0),
+          help: 'Pitch of the striker\'s lowest mode.')
       ..addOption('sustain',
           defaultsTo: '1.0',
           help: 'How many times longer than the measured bell it rings.');
@@ -278,7 +299,8 @@ class PlayClosingCommand extends _RingCommand {
 
   @override
   String get description =>
-      'Strike, strike, and a strike stopped by the hand. Closes a sitting.';
+      'Strike, strike, and a strike on which the striker stays on the bell. '
+      'Closes a sitting.';
 
   @override
   Ringing ringing(BellVoice voice, Random random) => closingRinging(
@@ -290,6 +312,13 @@ class PlayClosingCommand extends _RingCommand {
           closeGain: number('close-gain')!,
           dampAfter: number('damp-after')!,
           dampTau: number('damp-tau')!,
+          clank: number('clank')! == 0
+              ? null
+              : Clank(
+                  level: number('clank')!,
+                  tau: number('clank-tau')!,
+                  hz: number('clank-hz')!,
+                ),
           sustain: number('sustain')!,
         ),
       );

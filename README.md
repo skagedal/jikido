@@ -161,8 +161,8 @@ without a phone. `local/jikido` runs `bin/jikido.dart` on the pinned SDK, and
 plays through `afplay` on macOS, or `paplay`, `aplay` or `ffplay` elsewhere.
 
 ```
-./local/jikido play opening --sustain 3 --interval 5
-./local/jikido play closing --damp-after 0.8 --close-gap 2
+./local/jikido play opening --sustain 3 --interval 5 --warmth 1.5
+./local/jikido play closing --clank 0.8 --clank-hz 1800 --close-gap 2
 ./local/jikido sit --duration 20m --prepare 30s
 ./local/jikido bell --bell keisu
 ```

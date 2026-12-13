@@ -70,7 +70,7 @@ void main() {
             '3.00 s  strike, gain 0.95',
             '5.00 s  strike, gain 1.00',
           ]);
-      expect(out.toString(), contains('5.40 s  damped'));
+      expect(out.toString(), contains('5.40 s  stopped'));
     });
 
     test('the same seed gives the same sound', () async {
