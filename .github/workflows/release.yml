@@ -109,7 +109,7 @@ jobs:
       # Pinned to an exact release, which the action checks against the
       # release's SHA-256 sums. asc releases often; move it deliberately.
       - name: Install asc
-        uses: rudrankriyam/setup-asc@5358c70a27a3f0d1517604b0f1fdc43e70c1cc4d # v1.0.1
+        uses: rudrankriyam/setup-asc@e6df20c8aa7c7765a2483efeabc9e6d0218582bc # v1.0.2
         with:
           version: 5.3.0
       - name: Make ci scripts executable
