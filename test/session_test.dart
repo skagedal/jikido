@@ -35,14 +35,14 @@ void main() {
 
     test('the closing is over soon after its last strike', () {
       // The closing ends with the striker laid on the bowl, so there is no
-      // tail to wait out after the third strike, where the opening has one.
+      // ring to wait out after the third strike, only the room.
       final session = sessionOf();
       final lastStrike = Duration(
           microseconds:
               (2 * strikeInterval(Bell.inkin.voiceAt(1)) * 1e6).round());
       expect(session.closingRing, lessThan(session.openingRing));
       expect(session.closingRing - lastStrike,
-          lessThan(const Duration(seconds: 1)));
+          lessThan(const Duration(milliseconds: 2500)));
     });
   });
 
@@ -221,7 +221,7 @@ void main() {
         SessionPhase.opening,
       );
       expect(
-        session.phaseAt(start.add(const Duration(seconds: 30))),
+        session.phaseAt(start.add(const Duration(seconds: 40))),
         SessionPhase.sitting,
       );
       expect(
@@ -233,7 +233,7 @@ void main() {
         SessionPhase.closing,
       );
       expect(
-        session.phaseAt(start.add(const Duration(minutes: 15, seconds: 6))),
+        session.phaseAt(start.add(const Duration(minutes: 15, seconds: 7))),
         SessionPhase.complete,
       );
     });
@@ -241,11 +241,11 @@ void main() {
     test('the opening phase lasts as long as the chosen bell rings', () {
       final keisu = sessionOf(bell: Bell.keisu);
       expect(
-        keisu.phaseAt(start.add(const Duration(seconds: 71))),
+        keisu.phaseAt(start.add(const Duration(seconds: 78))),
         SessionPhase.opening,
       );
       expect(
-        keisu.phaseAt(start.add(const Duration(seconds: 73))),
+        keisu.phaseAt(start.add(const Duration(seconds: 81))),
         SessionPhase.sitting,
       );
     });

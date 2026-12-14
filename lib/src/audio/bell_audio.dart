@@ -14,8 +14,7 @@ enum BellSequence {
   opening,
 
   /// Two strikes ringing, then a third stopped by the striker laid on the
-  /// bowl.
-  /// Closes a period.
+  /// bowl. Closes a period.
   closing,
 
   /// One strike, for the free-play bell and for previewing a setting.
@@ -316,17 +315,12 @@ class _Request {
 Uint8List _synthesize(_Request request) {
   final voice = BellVoice(dominantHz: request.dominantHz);
   final random = Random(request.seed);
-  final strikes = switch (BellSequence.values[request.sequence]) {
-    BellSequence.opening => openingStrikes(voice, random),
-    BellSequence.closing => closingStrikes(voice, random),
-    BellSequence.single => singleStrike(random),
+  final ringing = switch (BellSequence.values[request.sequence]) {
+    BellSequence.opening => openingRinging(voice, random),
+    BellSequence.closing => closingRinging(voice, random),
+    BellSequence.single => singleRinging(voice, random),
   };
-  final last = strikes.map((strike) => strike.at).reduce(max);
-  final samples = renderSequence(
-    voice,
-    strikes,
-    tailSeconds: sequenceSeconds(voice, strikes) - last,
-  );
+  final samples = ringing.render();
   return wavBytes(samples);
 }
 

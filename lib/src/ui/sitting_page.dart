@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../countdown_format.dart';
 import '../session.dart';
 import '../settings.dart';
 import '../sitting_controller.dart';
@@ -394,16 +395,4 @@ class _ErrorBanner extends StatelessWidget {
           style: const TextStyle(fontSize: 13, color: JikidoColors.paper),
         ),
       );
-}
-
-/// Formats a countdown as `mm:ss`, or `h:mm:ss` for the long sittings.
-String formatRemaining(Duration remaining) {
-  final seconds = remaining.inSeconds;
-  final minutes = seconds ~/ 60;
-  final secondsPart = (seconds % 60).toString().padLeft(2, '0');
-  if (minutes < 60) {
-    return '$minutes:$secondsPart';
-  }
-  final minutesPart = (minutes % 60).toString().padLeft(2, '0');
-  return '${minutes ~/ 60}:$minutesPart:$secondsPart';
 }

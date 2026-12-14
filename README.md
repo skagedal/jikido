@@ -139,20 +139,35 @@ twelve-second decay, which is the half-minute of ring a real one has. It is a
 modelling choice rather than a law bells obey; see the caveat under
 **References**.
 
-`lib/src/audio/bell_synth.dart` is the synthesizer the app uses.
-`tool/synthesize_bells.py` is the reference implementation of the same model,
-and the two are held together by goldens in `test/bell_synth_test.dart` —
-sample-for-sample, which is why neither uses its language's random number
-generator for anything the other has to reproduce.
-
-The script still has a job of its own: the closing-bell notification, which
-the operating system plays if Jikido has been killed mid-sitting. That one has
-to be a file on disk, so it cannot be synthesized on demand and is always the
-default size. Re-run the script from this directory after changing the model:
+`lib/src/audio/bell_synth.dart` is the synthesizer, and the app rings what it
+renders on the device. The one exception is the closing-bell notification,
+which the operating system plays if Jikido has been killed mid-sitting. That
+one has to be a file on disk, so it cannot be synthesized on demand and is
+always the default size. Regenerate it from this directory after changing the
+model:
 
 ```
-python3 tool/synthesize_bells.py
+fvm dart run tool/synthesize_bells.dart
 ```
+
+### Listening on the computer
+
+The same Dart synthesizer runs in a terminal, so the bells can be tuned
+without a phone. `local/jikido` runs `bin/jikido.dart` on the pinned SDK, and
+plays through `afplay` on macOS, or `paplay`, `aplay` or `ffplay` elsewhere.
+
+```
+./local/jikido play opening --sustain 3 --interval 5 --warmth 1.5
+./local/jikido play closing --clank 0.8 --clank-hz 1800 --close-gap 2
+./local/jikido sit --duration 20m --prepare 30s
+./local/jikido bell --bell keisu
+```
+
+`play` rings the opening or the closing at once, with every part of its shape
+an option; `--help` lists them and their defaults, and `--output` writes a
+WAV. Each run prints the seed it used, and `--seed` plays that same sound
+again. `sit` is a whole sitting, timed as the app times it, and `bell` is the
+free-play bell.
 
 ## Building
 
@@ -405,7 +420,7 @@ when they ship. See `specs/README.md`.
 
 ### The recordings the bell model was measured from
 
-The numbers in `tool/synthesize_bells.py` are fitted to these, so the claims
+The numbers in `lib/src/audio/bell_synth.dart` are fitted to these, so the claims
 about partial ratios and decay times in **The bells** above can be checked
 against them rather than taken on trust.
 
