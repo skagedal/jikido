@@ -139,19 +139,15 @@ twelve-second decay, which is the half-minute of ring a real one has. It is a
 modelling choice rather than a law bells obey; see the caveat under
 **References**.
 
-`lib/src/audio/bell_synth.dart` is the synthesizer the app uses.
-`tool/synthesize_bells.py` is the reference implementation of the same model,
-and the two are held together by goldens in `test/bell_synth_test.dart` —
-sample-for-sample, which is why neither uses its language's random number
-generator for anything the other has to reproduce.
-
-The script still has a job of its own: the closing-bell notification, which
-the operating system plays if Jikido has been killed mid-sitting. That one has
-to be a file on disk, so it cannot be synthesized on demand and is always the
-default size. Re-run the script from this directory after changing the model:
+`lib/src/audio/bell_synth.dart` is the synthesizer, and the app rings what it
+renders on the device. The one exception is the closing-bell notification,
+which the operating system plays if Jikido has been killed mid-sitting. That
+one has to be a file on disk, so it cannot be synthesized on demand and is
+always the default size. Regenerate it from this directory after changing the
+model:
 
 ```
-python3 tool/synthesize_bells.py
+fvm dart run tool/synthesize_bells.dart
 ```
 
 ### Listening on the computer
@@ -424,7 +420,7 @@ when they ship. See `specs/README.md`.
 
 ### The recordings the bell model was measured from
 
-The numbers in `tool/synthesize_bells.py` are fitted to these, so the claims
+The numbers in `lib/src/audio/bell_synth.dart` are fitted to these, so the claims
 about partial ratios and decay times in **The bells** above can be checked
 against them rather than taken on trust.
 

@@ -1,10 +1,17 @@
 /// The bell, synthesized.
 ///
-/// This is a port of `tool/synthesize_bells.py`, which is the reference
-/// implementation and carries the full account of where the numbers come
-/// from. The short version: a struck bowl bell is a sum of exponentially
-/// decaying inharmonic partials, and the values in [partials] and
-/// [dominantQ] are measured from recordings of real inkin and rin bells.
+/// A struck bowl bell is a sum of exponentially decaying inharmonic
+/// partials, and the values in [partials] and [dominantQ] are measured from
+/// recordings of real inkin and rin bells, listed in the README.
+///
+/// Two things about a real bell matter more than they might seem to. Each
+/// partial is really a pair of modes a few Hz apart, because no bowl is
+/// perfectly circular, and the interference between them is the slow warble
+/// that keeps a bell from sounding like an organ pipe. And the upper partials
+/// die away very fast: the third partial of an inkin is gone in a third of a
+/// second while the second is still ringing after two. That collapse from a
+/// bright clang to a pure tone is most of what makes the attack sound like
+/// metal.
 ///
 /// The app synthesizes on the device rather than playing a bundled recording
 /// so that every strike can differ a little from the last. Three strikes of
@@ -77,7 +84,7 @@ const double dampedTau = 0.05;
 /// The closing's last strike: the striker brought down onto the bell and left
 /// there. The bell stops almost at once, and what is heard is the strike, a
 /// metallic clank as the ringing metal meets the resting striker, and then
-/// nothing. See `STOP_AFTER` in the Python reference.
+/// nothing.
 ///
 /// [stopTau] is the decay time of the pitch partial under the striker. A
 /// stop is not a fader: the striker takes the high partials faster than the
@@ -126,10 +133,9 @@ const double fadeFraction = 0.25;
 /// A tiny linear congruential generator.
 ///
 /// The synthesizer needs a repeatable spray of numbers for the mode phases
-/// and the contact noise, and it uses this rather than [Random] so that it
-/// agrees with the Python reference implementation: Dart's `Random` and
-/// Python's Mersenne Twister do not produce the same sequence, and a model
-/// that cannot be compared across the two cannot be kept in step with them.
+/// and the contact noise. It uses this rather than [Random] so that the
+/// waveform is pinned by the model alone, and the goldens in
+/// `test/bell_synth_test.dart` cannot be moved by a change to the SDK.
 class Noise {
   Noise(int seed) : _state = seed & 0xFFFFFFFF;
 

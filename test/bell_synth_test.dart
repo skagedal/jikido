@@ -3,28 +3,18 @@ import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jikido/src/audio/bell_synth.dart';
 
-/// The synthesizer exists twice: here in Dart, for the bells the app rings,
-/// and in `tool/synthesize_bells.py`, for the notification asset the OS plays
-/// when the app is not running. Two implementations of one model drift apart
-/// unless something holds them together, and these goldens are that.
-///
-/// They were produced by the Python reference and pasted in. Regenerate them
-/// the same way if the model changes deliberately:
-///
-///     python3 -c "import sys; sys.path.insert(0, 'tool'); \
-///       import synthesize_bells as sb; \
-///       v = sb.Voice(name='inkin', dominant_hz=3245.0); \
-///       s = sb.render_strike(v, sb.SAMPLE_RATE, contact=0.42); \
-///       print([s[i] for i in (0, 1, 7, 64, 100, 1000, 5000, 12345, 20000, 31999)])"
+/// The goldens pin the waveform, so that a change to the model is one made on
+/// purpose. When the model changes deliberately, listen to it, then paste in
+/// the new values.
 ///
 /// The tolerance is there because `sin`, `cos` and `exp` are the platform's
-/// and the two languages need not agree in the last bit. It is far tighter
-/// than any change to the model could hide in.
+/// and need not agree in the last bit across machines. It is far tighter than
+/// any change to the model could hide in.
 void main() {
   const voice = BellVoice(dominantHz: 3245.0);
   const tolerance = 1e-9;
 
-  test('a strike matches the Python reference sample for sample', () {
+  test('a strike matches its golden sample for sample', () {
     final samples = renderStrike(voice, sampleRate, 0.42);
 
     const golden = <int, double>{
@@ -46,7 +36,7 @@ void main() {
     });
   });
 
-  test('a damped sequence matches the Python reference', () {
+  test('a damped sequence matches its golden', () {
     final strikes = <BellStrike>[
       const BellStrike(at: 0, gain: 1.0, contact: 0.11),
       const BellStrike(
@@ -73,8 +63,8 @@ void main() {
     });
   });
 
-  test('a strike stopped by the striker, clank and all, matches the Python '
-      'reference', () {
+  test('a strike stopped by the striker, clank and all, matches its '
+      'golden', () {
     final strikes = <BellStrike>[
       const BellStrike(at: 0, gain: 1.0, contact: 0.11),
       const BellStrike(
@@ -132,7 +122,7 @@ void main() {
 
     expect(a, orderedEquals(b),
         reason: 'the synthesizer must be deterministic, or the goldens above '
-            'and the Python reference mean nothing');
+            'mean nothing');
     expect(a, isNot(orderedEquals(c)),
         reason: 'a striker landing somewhere else must sound like it');
   });
